@@ -5,7 +5,7 @@ function isBlocked(status, headers) {
   return (status === 403 || status === 503) && headers['cf-mitigated'] !== undefined;
 }
 
-export async function fetchUrl(url, { method = 'GET', headers = {}, body, auth, maxRedirects = 5 } = {}) {
+export async function fetchUrl(url, { method = 'GET', headers = {}, body, auth, maxRedirects = 5, timeoutMs = 20000 } = {}) {
   const reqHeaders = { 'user-agent': config.UA, ...headers };
   if (auth) reqHeaders.authorization = 'Basic ' + Buffer.from(auth).toString('base64');
 
@@ -23,7 +23,7 @@ export async function fetchUrl(url, { method = 'GET', headers = {}, body, auth, 
         return result;
       }
       seen.add(current);
-      const res = await fetch(current, { method: curMethod, headers: reqHeaders, body: curBody, redirect: 'manual' });
+      const res = await fetch(current, { method: curMethod, headers: reqHeaders, body: curBody, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
       const h = Object.fromEntries(res.headers.entries());
       const loc = h.location;
       if (res.status >= 300 && res.status < 400 && loc) {
@@ -35,7 +35,9 @@ export async function fetchUrl(url, { method = 'GET', headers = {}, body, auth, 
           return result;
         }
         result.redirects++;
-        current = new URL(loc, current).href;
+        const next = new URL(loc, current);
+        if (next.origin !== new URL(current).origin) delete reqHeaders.authorization;
+        current = next.href;
         if (res.status === 303 || ((res.status === 301 || res.status === 302) && curMethod === 'POST')) {
           curMethod = 'GET';
           curBody = undefined;
@@ -51,6 +53,10 @@ export async function fetchUrl(url, { method = 'GET', headers = {}, body, auth, 
     }
   } catch (e) {
     result.status = 0;
+    if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
+      result.error = 'timeout';
+      return result;
+    }
     result.error = (e && (e.cause?.code || e.message)) || String(e);
     return result;
   }

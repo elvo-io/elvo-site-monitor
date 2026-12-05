@@ -4,7 +4,8 @@ import http from 'node:http';
 import { fetchUrl, mapLimit } from '../src/http.js';
 import { config } from '../src/config.js';
 
-let server, base;
+let server, base, serverB, baseB;
+const seenAuthB = [];
 const seenUA = [];
 const seenAuth = [];
 
@@ -13,6 +14,9 @@ before(async () => {
     seenUA.push(req.headers['user-agent']);
     seenAuth.push(req.headers['authorization']);
     const p = req.url;
+    if (p === '/hang') return;
+    if (p === '/to-b') { res.writeHead(302, { location: `${baseB}/ok` }); return res.end(); }
+    if (p.startsWith('/hop')) { const n = Number(p.slice(4)); res.writeHead(302, { location: `/hop${n + 1}` }); return res.end(); }
     if (p === '/a') { res.writeHead(301, { location: '/b' }); return res.end(); }
     if (p === '/b') { res.writeHead(301, { location: `${base}/ok` }); return res.end(); }
     if (p === '/ok') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end('hello'); }
@@ -30,10 +34,16 @@ before(async () => {
     }
     res.writeHead(404); res.end('nf');
   });
+  serverB = http.createServer((req, res) => {
+    seenAuthB.push(req.headers['authorization']);
+    res.writeHead(200); res.end('b');
+  });
+  await new Promise((r) => serverB.listen(0, '127.0.0.1', r));
+  baseB = `http://127.0.0.1:${serverB.address().port}`;
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
 });
-after(() => server.close());
+after(() => { server.closeAllConnections(); server.close(); serverB.closeAllConnections(); serverB.close(); });
 
 test('301 chain of 2 resolves with redirects 2', async () => {
   const r = await fetchUrl(`${base}/a`);
@@ -102,4 +112,24 @@ test('mapLimit keeps order and respects limit', async () => {
   });
   assert.deepEqual(out, [2, 4, 6, 8, 10, 12, 14]);
   assert.ok(max <= 3);
+});
+
+test('timeout returns status 0 error timeout', async () => {
+  const r = await fetchUrl(`${base}/hang`, { timeoutMs: 200 });
+  assert.equal(r.status, 0);
+  assert.equal(r.error, 'timeout');
+});
+
+test('auth is dropped on cross-origin redirect', async () => {
+  seenAuthB.length = 0;
+  const r = await fetchUrl(`${base}/to-b`, { auth: 'u:p' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body, 'b');
+  assert.equal(seenAuthB[0], undefined);
+});
+
+test('6-hop chain returns too_many_redirects', async () => {
+  const r = await fetchUrl(`${base}/hop1`);
+  assert.equal(r.status, 0);
+  assert.equal(r.error, 'too_many_redirects');
 });
