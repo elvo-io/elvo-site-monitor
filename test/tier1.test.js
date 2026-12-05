@@ -202,3 +202,31 @@ test('makeProblem: id is stable, severity/fixable come from CHECKS, no dashes in
   }
   assert.equal(Object.keys(CHECKS).length, 12);
 });
+
+test('only the child sitemap challenged gives exactly one monitor_blocked; index fetched once', async () => {
+  const s = await startSite({ intercept: (p) => p === '/sitemap-0.xml' });
+  const out = await runTier1({ base: s.base });
+  assert.deepEqual(checks(out), ['monitor_blocked']);
+  assert.equal(s.hits.get('/sitemap-index.xml'), 1);
+});
+
+test('page without content-type is still parsed when body looks like HTML', async () => {
+  const s = await startSite({ routes: { '/about': { body: html('<a href="/gone">x</a>') } } });
+  assert.deepEqual(checks(await runTier1({ base: s.base })), ['link']);
+});
+
+test('only: unknown check is kept as still failing', async () => {
+  const s = await startSite();
+  const weird = { id: 'abc', check: 'visual', url: s.base, expected: '', actual: '', job: 'tier1' };
+  assert.deepEqual((await runTier1({ base: s.base, only: [weird] })).map((p) => p.id), ['abc']);
+});
+
+test('anchor: data-id and aria-name attributes do not satisfy an anchor', async () => {
+  const s = await startSite({ routes: { '/about': { type: 'text/html', body: html('<a href="/#hero2">x</a>') }, '/': { type: 'text/html', body: html('<div data-id="hero2" aria-name="hero2">') } } });
+  assert.deepEqual(checks(await runTier1({ base: s.base })), ['anchor']);
+});
+
+test('anchor: a real id still matches next to data-id (lookbehind not broken)', async () => {
+  const s = await startSite({ routes: { '/about': { type: 'text/html', body: html('<a href="/#hero2">x</a>') }, '/': { type: 'text/html', body: html('<div data-id="hero2"></div><p class="a" id="hero2">') } } });
+  assert.deepEqual(await runTier1({ base: s.base }), []);
+});

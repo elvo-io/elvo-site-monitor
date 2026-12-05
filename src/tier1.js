@@ -6,7 +6,7 @@ import { makeProblem } from './problem.js';
 import { tlsDaysLeft } from './tls.js';
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const hasId = (html, id) => new RegExp(`\\b(?:id|name)\\s*=\\s*(?:"${esc(id)}"|'${esc(id)}'|${esc(id)}(?=[\\s>/]))`, 'i').test(html);
+const hasId = (html, id) => new RegExp(`(?<![\\w-])(?:id|name)\\s*=\\s*(?:"${esc(id)}"|'${esc(id)}'|${esc(id)}(?=[\\s>/]))`, 'i').test(html);
 const describe = (r) => (r.status ? String(r.status) : r.error || 'no response');
 const is2xx = (r) => r.status >= 200 && r.status < 300;
 
@@ -107,12 +107,10 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
   };
   // returns { urls } or { problem }; flags blocked when the sitemap request was challenged
   const checkSitemap = async () => {
-    const idx = await get(sitemapUrl);
-    if (idx.blocked) return {};
     try {
-      return { urls: await getSitemapUrls(base) };
+      return { urls: await getSitemapUrls(base, { fetch: get }) };
     } catch (e) {
-      if (e.message === 'sitemap_unreachable:429') { blocked = true; return {}; }
+      if (e.blocked) { blocked = true; return {}; }
       return { problem: P('sitemap', sitemapUrl, 'sitemap with at least one URL', e.message) };
     }
   };
@@ -142,7 +140,8 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
     };
     const out = await mapLimit(only, config.CONCURRENCY, async (orig) => {
       const fn = run[orig.check];
-      const p = fn ? await fn(orig) : null;
+      if (!fn) return orig; // unknown check: keep it, never silently resolve
+      const p = await fn(orig);
       if (p && orig.foundOn) p.foundOn = orig.foundOn;
       return p;
     });
@@ -171,7 +170,7 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
     };
     for (const page of pages) {
       const r = await get(page);
-      if (!r.status || !is2xx(r) || !/html/i.test(r.headers['content-type'] || '')) continue;
+      if (!r.status || !is2xx(r) || !(/html/i.test(r.headers['content-type'] || '') || r.body.trimStart().startsWith('<'))) continue;
       const ex = extractLinks(r.body, r.finalUrl);
       ex.internal.forEach((u) => note(links, u, page));
       ex.assets.forEach((u) => note(assets, u, page));
