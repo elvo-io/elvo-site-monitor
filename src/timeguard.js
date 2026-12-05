@@ -1,5 +1,5 @@
 const TZ = 'Europe/Bucharest';
-const WINDOW_MIN = 45;
+const WINDOW_MIN = 55;
 
 // day: 0 = Sunday ... 6 = Saturday; omitted = any day
 const JOBS = {

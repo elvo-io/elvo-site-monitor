@@ -25,7 +25,7 @@ export async function main(argv, deps = {}) {
   const noState = flags.includes('--no-state');
   const dryRun = flags.includes('--dry-run');
 
-  const runner = runners[job];
+  const runner = Object.hasOwn(runners, job) ? runners[job] : undefined;
   if (!runner) {
     log('job necunoscut');
     return 2;
@@ -81,5 +81,10 @@ export async function main(argv, deps = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
+  main(process.argv.slice(2))
+    .then((code) => { process.exitCode = code; })
+    .catch(() => {
+      console.log('monitorul a esuat');
+      process.exitCode = 1;
+    });
 }

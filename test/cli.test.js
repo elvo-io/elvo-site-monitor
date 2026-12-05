@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, existsSync } from 'node:fs';
+import { mkdtempSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../src/cli.js';
@@ -136,4 +136,26 @@ test('nothing new and nothing resolved: sends nothing but state is saved', async
   assert.equal(await main(['tier1'], s.deps), 0);
   assert.equal(s.mails.length, 0);
   assert.ok(existsSync(s.deps.statePath));
+});
+
+test('failed alert mail leaves the state file unchanged', async () => {
+  const s = setup();
+  await main(['tier1', '--no-state'], s.deps); // no state written
+  assert.equal(existsSync(s.deps.statePath), false);
+  const failing = { ...s.deps, sendMail: async () => { throw new Error('down'); } };
+  assert.equal(await main(['tier1'], failing), 1);
+  assert.equal(existsSync(s.deps.statePath), false);
+  // with an existing state, it must stay byte-identical
+  assert.equal(await main(['tier1'], s.deps), 0);
+  const before = readFileSync(s.deps.statePath, 'utf8');
+  let fail = false;
+  const flip = { ...s.deps, runners: { tier1: async () => (fail ? [] : [prob()]) }, sendMail: async () => { throw new Error('down'); } };
+  fail = true; // problem resolves -> resolved mail needed -> mail fails
+  assert.equal(await main(['tier1'], flip), 1);
+  assert.equal(readFileSync(s.deps.statePath, 'utf8'), before);
+});
+
+test('inherited names such as toString are unknown jobs', async () => {
+  const s = setup();
+  assert.equal(await main(['toString'], s.deps), 2);
 });
