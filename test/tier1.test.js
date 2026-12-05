@@ -1,0 +1,204 @@
+import { test, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { runTier1 } from '../src/tier1.js';
+import { makeProblem, CHECKS } from '../src/problem.js';
+
+const servers = [];
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r))));
+});
+
+const html = (body, head = '') => `<!doctype html><html><head>${head}</head><body>${body}</body></html>`;
+const CHALLENGE = { status: 403, headers: { 'cf-mitigated': 'challenge' }, body: 'blocked' };
+
+async function startSite({ routes = {}, hsts = true, intercept } = {}) {
+  const hits = new Map();
+  let base;
+  const server = http.createServer((req, res) => {
+    const path = req.url;
+    hits.set(path, (hits.get(path) || 0) + 1);
+    const defaults = {
+      '/sitemap-index.xml': { type: 'application/xml', body: `<sitemapindex><sitemap><loc>${base}/sitemap-0.xml</loc></sitemap></sitemapindex>` },
+      '/sitemap-0.xml': { type: 'application/xml', body: `<urlset>${['/', '/ro', '/about'].map((p) => `<url><loc>${base}${p}</loc></url>`).join('')}</urlset>` },
+      '/': { type: 'text/html', body: html('<a href="/about">a</a><a href="/ro/">ro</a><a href="/#hero">h</a><h1 id="hero">x</h1>', '<script src="/app.js"></script>') },
+      '/ro': { type: 'text/html', body: html('<a href="/about">a</a>', '<script src="/app.js"></script>') },
+      '/about': { type: 'text/html', body: html('about', '<script src="/app.js"></script>') },
+      '/ro/': { status: 301, headers: { location: '/ro' } },
+      '/app.js': { type: 'text/javascript', body: 'console.log(1)' },
+      '/llms.txt': { type: 'text/plain', body: 'x' },
+      '/llms-full.txt': { type: 'text/plain', body: 'x' },
+      '/robots.txt': { type: 'text/plain', body: 'x' },
+      '/d429dc8f8022582a2271079a6f5c9d19.txt': { type: 'text/plain', body: 'd429dc8f8022582a2271079a6f5c9d19' },
+      '/api/contact.php': (r) => (r.method === 'GET' ? { status: 405, body: 'no' } : { type: 'application/json', body: '{"ok":true}' }),
+      '/api/contact-token.php': { type: 'application/json', body: '{"token":"abc"}' },
+    };
+    let spec = { ...defaults, ...routes }[path];
+    if (typeof spec === 'function') spec = spec(req);
+    if (intercept && intercept(path)) spec = CHALLENGE;
+    spec = spec || { status: 404, body: 'nf' };
+    const headers = { ...(hsts ? { 'strict-transport-security': 'max-age=1' } : {}), ...(spec.type ? { 'content-type': spec.type } : {}), ...spec.headers };
+    res.writeHead(spec.status || 200, headers);
+    res.end(spec.body || '');
+  });
+  servers.push(server);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  base = `http://127.0.0.1:${server.address().port}`;
+  return { base, hits };
+}
+
+const checks = (ps) => ps.map((p) => p.check).sort();
+
+test('healthy site: no problems, normal redirect is fine, shared asset fetched once', async () => {
+  const s = await startSite();
+  const out = await runTier1({ base: s.base });
+  assert.deepEqual(out, []);
+  assert.equal(s.hits.get('/app.js'), 1);
+  assert.equal(s.hits.get('/about'), 1); // sitemap page + two links share one fetch
+});
+
+test('broken link, missing anchor and dead asset are reported once each', async () => {
+  const s = await startSite({
+    routes: {
+      '/': { type: 'text/html', body: html('<a href="/pricing">p</a><a href="/#missing">m</a><a href="/about">a</a>', '<link rel="stylesheet" href="/style.css"><script src="/app.js"></script>') },
+      '/ro': { type: 'text/html', body: html('<a href="/pricing">p</a>', '<link rel="stylesheet" href="/style.css">') },
+      '/about': { type: 'text/html', body: html('<a href="/pricing">p</a>') },
+    },
+  });
+  const out = await runTier1({ base: s.base });
+  assert.deepEqual(checks(out), ['anchor', 'asset', 'link']);
+  const link = out.find((p) => p.check === 'link');
+  assert.equal(link.url, `${s.base}/pricing`);
+  assert.equal(link.job, 'tier1');
+  assert.equal(link.severity, 'broken');
+  assert.equal(link.foundOn.length, 3);
+  assert.equal(out.find((p) => p.check === 'anchor').url, `${s.base}/#missing`);
+  assert.equal(out.find((p) => p.check === 'asset').url, `${s.base}/style.css`);
+  assert.equal(s.hits.get('/pricing'), 1);
+  assert.equal(s.hits.get('/style.css'), 1);
+});
+
+test('blocked everywhere (incl. sitemap) gives exactly one monitor_blocked', async () => {
+  const s = await startSite({ intercept: () => true });
+  const out = await runTier1({ base: s.base });
+  assert.equal(out.length, 1);
+  assert.equal(out[0].check, 'monitor_blocked');
+  assert.equal(out[0].severity, 'check');
+  assert.equal(out[0].url, s.base);
+});
+
+test('only pages challenged still gives exactly one monitor_blocked', async () => {
+  const s = await startSite({ intercept: (p) => ['/', '/ro', '/about'].includes(p) });
+  const out = await runTier1({ base: s.base });
+  assert.equal(out.length, 1);
+  assert.equal(out[0].check, 'monitor_blocked');
+});
+
+test('429 on a page is a block, not a broken page', async () => {
+  const s = await startSite({ routes: { '/about': { status: 429, body: 'slow' } } });
+  const out = await runTier1({ base: s.base });
+  assert.deepEqual(checks(out), ['monitor_blocked']);
+});
+
+test('empty sitemap gives exactly one sitemap problem (other checks still run)', async () => {
+  const s = await startSite({ routes: { '/sitemap-0.xml': { type: 'application/xml', body: '<urlset></urlset>' } } });
+  const out = await runTier1({ base: s.base });
+  assert.equal(out.length, 1);
+  assert.equal(out[0].check, 'sitemap');
+  assert.equal(out[0].severity, 'broken');
+  assert.equal(s.hits.get('/about') || 0, 0); // page phase skipped
+  assert.equal(s.hits.get('/api/contact.php') >= 1, true); // independent checks ran
+});
+
+test('unreachable sitemap gives one sitemap problem and independent checks still catch a missing file', async () => {
+  const s = await startSite({ routes: { '/sitemap-index.xml': { status: 500, body: 'x' }, '/llms.txt': { status: 404 } } });
+  const out = await runTier1({ base: s.base });
+  assert.deepEqual(checks(out), ['required_file', 'required_file', 'sitemap']); // llms.txt + sitemap-index.xml itself
+});
+
+test('page errors: 404 and redirect loop are problems', async () => {
+  const s = await startSite({ routes: { '/ro': { status: 404, body: 'x' }, '/about': { status: 302, headers: { location: '/about' } } } });
+  const out = await runTier1({ base: s.base });
+  const pages = out.filter((p) => p.check === 'page');
+  assert.equal(pages.length, 2);
+  assert.ok(pages.some((p) => p.actual === '404'));
+  assert.ok(pages.some((p) => p.actual === 'redirect_loop'));
+});
+
+test('required file missing or empty, sensitive path exposed, missing HSTS, x-powered-by', async () => {
+  const s = await startSite({
+    hsts: false,
+    routes: { '/robots.txt': { type: 'text/plain', body: '' }, '/.env': { type: 'text/plain', body: 'SECRET=1' }, '/llms-full.txt': { status: 404 } },
+  });
+  const out = await runTier1({ base: s.base });
+  assert.deepEqual(checks(out), ['required_file', 'required_file', 'security_header', 'sensitive_path']);
+  const p = await startSite({ routes: { '/': { type: 'text/html', headers: { 'x-powered-by': 'PHP' }, body: html('x') } } });
+  assert.deepEqual(checks(await runTier1({ base: p.base })), ['security_header']);
+});
+
+test('sensitive path redirecting to a 200 page is not exposure', async () => {
+  const s = await startSite({ routes: { '/.env': { status: 301, headers: { location: '/' } } } });
+  assert.deepEqual(await runTier1({ base: s.base }), []);
+});
+
+test('contact api: GET must be 405, POST must be ok, token must be non-empty', async () => {
+  const a = await startSite({ routes: { '/api/contact.php': { type: 'application/json', body: '{"ok":true}' } } });
+  assert.deepEqual(checks(await runTier1({ base: a.base })), ['contact_api']);
+  const b = await startSite({ routes: { '/api/contact.php': (r) => (r.method === 'GET' ? { status: 405 } : { type: 'application/json', body: '{"ok":false}' }) } });
+  assert.deepEqual(checks(await runTier1({ base: b.base })), ['contact_api']);
+  const c = await startSite({ routes: { '/api/contact-token.php': { type: 'application/json', body: '{"token":""}' } } });
+  assert.deepEqual(checks(await runTier1({ base: c.base })), ['contact_api']);
+});
+
+test('injected tls and subdomains run offline', async () => {
+  const s = await startSite({ routes: { '/sub-ok': { type: 'text/plain', body: 'x' }, '/sub-redir': { status: 302, headers: { location: '/sub-ok' } } } });
+  const subdomains = [`${s.base}/sub-ok`, `${s.base}/sub-redir`, `${s.base}/sub-bad`];
+  const ok = await runTier1({ base: s.base, tlsHost: 'x.test', subdomains, tlsFn: async () => 30 });
+  assert.deepEqual(checks(ok), ['subdomain']);
+  assert.equal(ok[0].url, `${s.base}/sub-bad`);
+  const soon = await runTier1({ base: s.base, tlsHost: 'x.test', subdomains: [], tlsFn: async () => 5 });
+  assert.deepEqual(checks(soon), ['tls']);
+  const err = await runTier1({ base: s.base, tlsHost: 'x.test', subdomains: [], tlsFn: async () => { throw new Error('boom'); } });
+  assert.deepEqual(checks(err), ['tls']);
+});
+
+test('only: returns just the problems that still fail, with the same ids', async () => {
+  const s = await startSite({ routes: { '/about': { type: 'text/html', body: html('<a href="/pricing">p</a><a href="/#missing">m</a>') } } });
+  const full = await runTier1({ base: s.base });
+  const link = full.find((p) => p.check === 'link');
+  const anchor = full.find((p) => p.check === 'anchor');
+  assert.ok(link && anchor);
+  const fixed = makeProblem({ check: 'link', url: `${s.base}/about`, expected: '2xx', actual: '404', job: 'tier1' });
+  const fixedAnchor = makeProblem({ check: 'anchor', url: `${s.base}/#hero`, expected: 'x', actual: 'y', job: 'tier1' });
+  const out = await runTier1({ base: s.base, only: [link, fixed, anchor, fixedAnchor] });
+  assert.deepEqual(out.map((p) => p.id).sort(), [link.id, anchor.id].sort());
+  assert.deepEqual(out.find((p) => p.check === 'link').foundOn, link.foundOn);
+});
+
+test('only: sitemap and monitor_blocked problems are re-evaluated', async () => {
+  const s = await startSite({ routes: { '/sitemap-0.xml': { type: 'application/xml', body: '<urlset></urlset>' } } });
+  const [sm] = await runTier1({ base: s.base });
+  assert.equal(sm.check, 'sitemap');
+  assert.deepEqual((await runTier1({ base: s.base, only: [sm] })).map((p) => p.id), [sm.id]);
+  const mb = makeProblem({ check: 'monitor_blocked', url: s.base, expected: 'e', actual: 'a', job: 'tier1' });
+  assert.deepEqual(await runTier1({ base: s.base, only: [mb] }), []);
+  const b = await startSite({ intercept: () => true });
+  const mb2 = makeProblem({ check: 'monitor_blocked', url: b.base, expected: 'e', actual: 'a', job: 'tier1' });
+  assert.deepEqual((await runTier1({ base: b.base, only: [mb2] })).map((p) => p.id), [mb2.id]);
+});
+
+test('makeProblem: id is stable, severity/fixable come from CHECKS, no dashes in labels', () => {
+  const a = makeProblem({ check: 'page', url: 'https://x/', expected: '200', actual: '500', job: 'tier1' });
+  const b = makeProblem({ check: 'page', url: 'https://x/', expected: '200', actual: '404', job: 'tier1', foundOn: ['a', 'b', 'c', 'd'] });
+  assert.equal(a.id, b.id);
+  assert.equal(a.id.length, 12);
+  assert.equal(b.foundOn.length, 3);
+  assert.notEqual(a.id, makeProblem({ check: 'page', url: 'https://x/', viewport: 'mobile', expected: '', actual: '', job: 'tier2' }).id);
+  assert.equal(a.fixable, true);
+  assert.equal(makeProblem({ check: 'tls', url: 'u', expected: '', actual: '', job: 'tier1' }).fixable, false);
+  for (const [k, v] of Object.entries(CHECKS)) {
+    assert.ok(v.label.length > 0, k);
+    assert.ok(!/[\u2013\u2014]/.test(v.label), k);
+  }
+  assert.equal(Object.keys(CHECKS).length, 12);
+});

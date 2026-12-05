@@ -1,0 +1,203 @@
+import { config } from './config.js';
+import { fetchUrl, mapLimit } from './http.js';
+import { extractLinks } from './links.js';
+import { getSitemapUrls } from './sitemap.js';
+import { makeProblem } from './problem.js';
+import { tlsDaysLeft } from './tls.js';
+
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const hasId = (html, id) => new RegExp(`\\b(?:id|name)\\s*=\\s*(?:"${esc(id)}"|'${esc(id)}'|${esc(id)}(?=[\\s>/]))`, 'i').test(html);
+const describe = (r) => (r.status ? String(r.status) : r.error || 'no response');
+const is2xx = (r) => r.status >= 200 && r.status < 300;
+
+export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, tlsFn = tlsDaysLeft, stats } = {}) {
+  base = base.replace(/\/+$/, '');
+  const isProd = base === config.PROD;
+  if (tlsHost === undefined && isProd) tlsHost = new URL(base).hostname;
+  if (subdomains === undefined) subdomains = isProd ? ['https://my.elvo.io/auth/login', 'https://manual.elvo.io/'] : [];
+
+  let blocked = false;
+  let rawCount = 0;
+  const cache = new Map();
+  const raw = async (url, opts) => {
+    rawCount++;
+    const r = await fetchUrl(url, opts);
+    if (r.blocked) blocked = true;
+    return r;
+  };
+  const get = (url) => {
+    if (!cache.has(url)) cache.set(url, raw(url));
+    return cache.get(url);
+  };
+  const P = (check, url, expected, actual, extra = {}) => makeProblem({ check, url, expected, actual, job: 'tier1', ...extra });
+  const sitemapUrl = `${base}/sitemap-index.xml`;
+
+  // ---- individual checks: each returns a Problem or null; blocked responses never become problems ----
+  const checkPage = async (url) => {
+    const r = await get(url);
+    return r.blocked || r.status === 200 ? null : P('page', url, '200', describe(r));
+  };
+  const checkLink = async (url) => {
+    const r = await get(url);
+    return r.blocked || is2xx(r) ? null : P('link', url, '2xx', describe(r));
+  };
+  const checkAsset = async (url) => {
+    const r = await get(url);
+    if (r.blocked) return null;
+    if (!is2xx(r)) return P('asset', url, '2xx, not empty', describe(r));
+    return r.body.length ? null : P('asset', url, '2xx, not empty', 'empty file');
+  };
+  const checkAnchor = async (url, id) => {
+    const r = await get(url);
+    if (r.blocked || !is2xx(r)) return null; // dead target is reported as page/link
+    return hasId(r.body, id) ? null : P('anchor', `${url}#${id}`, `element with id "${id}"`, 'not found');
+  };
+  const checkRequired = async (path) => {
+    const url = `${base}${path}`;
+    const r = await get(url);
+    if (r.blocked) return null;
+    if (r.status !== 200) return P('required_file', url, '200, not empty', describe(r));
+    return r.body.length ? null : P('required_file', url, '200, not empty', 'empty file');
+  };
+  const checkSensitive = async (path) => {
+    const url = `${base}${path}`;
+    const r = await raw(url, { maxRedirects: 0 });
+    return !r.blocked && r.status === 200 ? P('sensitive_path', url, 'not 200', '200') : null;
+  };
+  const checkHeader = async () => {
+    const url = `${base}/`;
+    const r = await get(url);
+    if (r.blocked || !r.status) return null;
+    const bad = [];
+    if (!r.headers['strict-transport-security']) bad.push('strict-transport-security missing');
+    if (r.headers['x-powered-by'] !== undefined) bad.push('x-powered-by present');
+    return bad.length ? P('security_header', url, 'HSTS present, x-powered-by absent', bad.join('; ')) : null;
+  };
+  const checkTls = async (host) => {
+    const url = `https://${host}`;
+    try {
+      const d = await tlsFn(host);
+      return d < config.TLS_MIN_DAYS ? P('tls', url, `at least ${config.TLS_MIN_DAYS} days left`, `${Math.floor(d)} days left`) : null;
+    } catch (e) {
+      return P('tls', url, 'valid certificate', `error: ${e.message}`);
+    }
+  };
+  const checkContact = async () => {
+    const url = `${base}/api/contact.php`;
+    const g = await raw(url);
+    if (g.blocked) return null;
+    if (g.status !== 405) return P('contact_api', url, 'GET 405', `GET ${describe(g)}`);
+    const p = await raw(url, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: '' });
+    if (p.blocked) return null;
+    let ok = false;
+    try { ok = JSON.parse(p.body).ok === true; } catch { /* not JSON */ }
+    return p.status === 200 && ok ? null : P('contact_api', url, 'POST without token 200 {ok:true}', `POST ${describe(p)}`);
+  };
+  const checkToken = async () => {
+    const url = `${base}/api/contact-token.php`;
+    const r = await raw(url);
+    if (r.blocked) return null;
+    let token;
+    try { token = JSON.parse(r.body).token; } catch { /* not JSON */ }
+    return r.status === 200 && typeof token === 'string' && token.length ? null : P('contact_api', url, '200 JSON with non-empty token', describe(r));
+  };
+  const checkSubdomain = async (url) => {
+    const r = await get(url);
+    return r.blocked || (r.status >= 200 && r.status < 400) ? null : P('subdomain', url, '2xx or 3xx', describe(r));
+  };
+  // returns { urls } or { problem }; flags blocked when the sitemap request was challenged
+  const checkSitemap = async () => {
+    const idx = await get(sitemapUrl);
+    if (idx.blocked) return {};
+    try {
+      return { urls: await getSitemapUrls(base) };
+    } catch (e) {
+      if (e.message === 'sitemap_unreachable:429') { blocked = true; return {}; }
+      return { problem: P('sitemap', sitemapUrl, 'sitemap with at least one URL', e.message) };
+    }
+  };
+
+  const finish = (problems) => {
+    if (stats) stats.fetched = rawCount;
+    if (blocked) return [P('monitor_blocked', base, 'normal responses', 'requests were challenged or rate limited')];
+    const seen = new Set();
+    return problems.filter((p) => p && !seen.has(p.id) && seen.add(p.id));
+  };
+
+  // ---- re-run only the given problems ----
+  if (only) {
+    const run = {
+      page: (p) => checkPage(p.url),
+      link: (p) => checkLink(p.url),
+      asset: (p) => checkAsset(p.url),
+      anchor: (p) => { const i = p.url.indexOf('#'); return checkAnchor(p.url.slice(0, i), p.url.slice(i + 1)); },
+      required_file: (p) => checkRequired(new URL(p.url).pathname),
+      sensitive_path: (p) => checkSensitive(new URL(p.url).pathname),
+      security_header: () => checkHeader(),
+      tls: (p) => checkTls(tlsHost || new URL(p.url).hostname),
+      contact_api: (p) => (p.url.endsWith('/contact-token.php') ? checkToken() : checkContact()),
+      subdomain: (p) => checkSubdomain(p.url),
+      sitemap: async () => (await checkSitemap()).problem,
+      monitor_blocked: async () => { await get(`${base}/`); await get(sitemapUrl); return null; },
+    };
+    const out = await mapLimit(only, config.CONCURRENCY, async (orig) => {
+      const fn = run[orig.check];
+      const p = fn ? await fn(orig) : null;
+      if (p && orig.foundOn) p.foundOn = orig.foundOn;
+      return p;
+    });
+    return finish(out);
+  }
+
+  // ---- full run ----
+  const problems = [];
+  const sm = await checkSitemap();
+  if (blocked) return finish([]);
+  if (sm.problem) problems.push(sm.problem);
+
+  if (sm.urls) {
+    const pages = sm.urls;
+    const pageSet = new Set(pages);
+    problems.push(...(await mapLimit(pages, config.CONCURRENCY, checkPage)));
+    if (blocked) return finish([]);
+
+    const links = new Map(); // url -> foundOn[]
+    const assets = new Map();
+    const anchors = new Map(); // "url#id" -> { url, id, foundOn }
+    const note = (m, key, page) => {
+      const l = m.get(key) || [];
+      if (l.length < 3 && !l.includes(page)) l.push(page);
+      m.set(key, l);
+    };
+    for (const page of pages) {
+      const r = await get(page);
+      if (!r.status || !is2xx(r) || !/html/i.test(r.headers['content-type'] || '')) continue;
+      const ex = extractLinks(r.body, r.finalUrl);
+      ex.internal.forEach((u) => note(links, u, page));
+      ex.assets.forEach((u) => note(assets, u, page));
+      for (const a of ex.anchors) {
+        const key = `${a.url}#${a.id}`;
+        const e = anchors.get(key) || { url: a.url, id: a.id, foundOn: [] };
+        if (e.foundOn.length < 3 && !e.foundOn.includes(page)) e.foundOn.push(page);
+        anchors.set(key, e);
+      }
+    }
+    const withFound = (p, found) => (p && found.length ? { ...p, foundOn: found.slice(0, 3) } : p);
+    const linkUrls = [...links.keys()].filter((u) => !pageSet.has(u));
+    problems.push(...(await mapLimit(linkUrls, config.CONCURRENCY, async (u) => withFound(await checkLink(u), links.get(u)))));
+    problems.push(...(await mapLimit([...assets.keys()], config.CONCURRENCY, async (u) => withFound(await checkAsset(u), assets.get(u)))));
+    problems.push(...(await mapLimit([...anchors.values()], config.CONCURRENCY, async (a) => withFound(await checkAnchor(a.url, a.id), a.foundOn))));
+  }
+
+  const independent = [
+    ...config.REQUIRED_FILES.map((p) => () => checkRequired(p)),
+    ...config.SENSITIVE_PATHS.map((p) => () => checkSensitive(p)),
+    () => checkHeader(),
+    () => checkContact(),
+    () => checkToken(),
+    ...(tlsHost ? [() => checkTls(tlsHost)] : []),
+    ...subdomains.map((u) => () => checkSubdomain(u)),
+  ];
+  problems.push(...(await mapLimit(independent, config.CONCURRENCY, (t) => t())));
+  return finish(problems);
+}
