@@ -1,0 +1,17 @@
+{
+  "name": "elvo-site-monitor",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "node-html-parser": "^6.1.13",
+    "nodemailer": "^6.9.16",
+    "playwright": "^1.49.0"
+  }
+}
