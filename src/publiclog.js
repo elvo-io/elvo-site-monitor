@@ -1,5 +1,7 @@
+const SECURITY = new Set(['sensitive_path', 'security_header', 'tls']);
 const safe = (v) => {
   const s = String(v ?? '');
+  if (SECURITY.has(s)) return 'securitate';
   return /^[a-z0-9_]{1,30}$/.test(s) ? s : 'altele';
 };
 

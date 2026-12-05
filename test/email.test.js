@@ -170,3 +170,32 @@ test('sendMail without transport names only missing variables', async () => {
     keys.forEach((k) => (saved[k] === undefined ? delete process.env[k] : (process.env[k] = saved[k])));
   }
 });
+
+test('blocked-only alert has its own opening and closing', () => {
+  const a = renderAlert({ newProblems: [prob(1, 'monitor_blocked', { severity: 'check', label: 'Monitorul a fost blocat, rezultatele nu sunt de incredere' })], resolved: [], job: 'tier1' });
+  assert.ok(a.text.startsWith('Monitorul a fost blocat de protectia site-ului si nu a putut verifica elvo.io. Site-ul poate fi in regula.'));
+  assert.ok(!a.text.includes('lucruri care nu merg'));
+  assert.ok(!a.text.includes('Te anunt din nou cand sunt rezolvate.'));
+  assert.ok(a.text.includes('Verific din nou la urmatoarea rulare.'));
+});
+
+test('no new and no resolved returns null', () => {
+  assert.equal(renderAlert({ newProblems: [], resolved: [], job: 'tier1' }), null);
+});
+
+test('inherited property names do not break impact lookup, impact sentences are deduped', () => {
+  const a = renderAlert({ newProblems: [prob(1, 'constructor'), prob(2, 'toString'), prob(3, 'zzz')], resolved: [], job: 'tier1' });
+  assert.equal(a.text.split('Vizitatorii pot intalni o problema pe site.').length - 1, 1);
+});
+
+test('big group tally of distinct actual values', () => {
+  const ps = Array.from({ length: 12 }, (_, i) => prob(i, 'page', { actual: i < 10 ? 'status 404' : 'timeout' }));
+  const a = renderAlert({ newProblems: ps, resolved: [], job: 'tier1' });
+  assert.ok(a.text.includes('status 404 (x10), timeout (x2)'));
+  assert.ok(a.text.includes('valorile pot diferi'));
+});
+
+test('summary wording', () => {
+  const s = renderSummary({ open: {}, history: [{ date: '2026-12-05T07:00:00Z', total: 0 }], resolved: [], unverified: [] }, NOW);
+  assert.ok(s.text.includes('Au rulat 1 verificari, 1 fara probleme.'));
+});

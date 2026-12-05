@@ -22,3 +22,9 @@ test('untrusted check or job text cannot leak', () => {
   assert.ok(!line.includes('elvo.io/'));
   assert.ok(!/[\u2013\u2014]/.test(line));
 });
+
+test('security checks collapse into one bucket', () => {
+  const line = publicLine('tier1', [p('sensitive_path', 1), p('security_header', 2), p('tls', 3), p('link', 4)]);
+  assert.equal(line, 'tier1: 4 probleme (securitate x3, link x1); detalii trimise pe email');
+  assert.ok(!/sensitive|header|tls/.test(line));
+});

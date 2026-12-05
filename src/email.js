@@ -3,6 +3,8 @@ import nodemailer from 'nodemailer';
 const MAX_LISTED = 10;
 const OPENING = 'Am gasit pe elvo.io lucruri care nu merg pentru vizitatori.';
 const CLOSING = 'Te anunt din nou cand sunt rezolvate.';
+const BLOCKED_OPENING = 'Monitorul a fost blocat de protectia site-ului si nu a putut verifica elvo.io. Site-ul poate fi in regula.';
+const BLOCKED_CLOSING = 'Verific din nou la urmatoarea rulare.';
 const GENERIC_IMPACT = 'Vizitatorii pot intalni o problema pe site.';
 
 const IMPACT = {
@@ -65,6 +67,8 @@ function listUrls(items, withFoundOn = true) {
 
 export function renderAlert({ newProblems = [], resolved = [], job, runUrl }) {
   const n = newProblems.length;
+  if (n === 0 && resolved.length === 0) return null;
+  const blockedOnly = n > 0 && newProblems.every((p) => p.check === 'monitor_blocked');
   let subject;
   if (n === 1) subject = `[Monitor elvo.io] Problema: ${s(newProblems[0].label)}`;
   else if (n > 1) subject = `[Monitor elvo.io] ${n} probleme noi pe site`;
@@ -75,8 +79,11 @@ export function renderAlert({ newProblems = [], resolved = [], job, runUrl }) {
   const L = [];
 
   if (n > 0) {
-    L.push(OPENING);
-    for (const [check] of groups) L.push(IMPACT[check] || GENERIC_IMPACT);
+    L.push(blockedOnly ? BLOCKED_OPENING : OPENING);
+    const impacts = new Set();
+    for (const [check] of groups) impacts.add(Object.hasOwn(IMPACT, check) ? IMPACT[check] : GENERIC_IMPACT);
+    if (blockedOnly) impacts.delete(IMPACT.monitor_blocked);
+    L.push(...impacts);
     L.push('');
     for (const [, items] of groups) {
       L.push(`${s(items[0].label)}: ${items.length}`);
@@ -96,7 +103,7 @@ export function renderAlert({ newProblems = [], resolved = [], job, runUrl }) {
   }
 
   if (n > 0) {
-    L.push(CLOSING);
+    L.push(blockedOnly ? BLOCKED_CLOSING : CLOSING);
     L.push('');
   }
 
@@ -111,7 +118,11 @@ export function renderAlert({ newProblems = [], resolved = [], job, runUrl }) {
       L.push(`    asteptat: ${s(p.expected)}`);
       L.push(`    gasit: ${s(p.actual)}`);
     }
-    if (items.length > MAX_LISTED) L.push('  (aceleasi valori se aplica in general tuturor din grup, lista completa nu se trimite)');
+    if (items.length > MAX_LISTED) {
+      const tally = [...groupBy(items, (p) => s(p.actual))].map(([v, g]) => [v, g.length]).sort((a, b) => b[1] - a[1]);
+      L.push('  (exemplu pentru primul din lista; valorile pot diferi)');
+      L.push(`  gasit in grup: ${tally.map(([v, c]) => `${v} (x${c})`).join(', ')}`);
+    }
   }
   if (runUrl) L.push(`Rularea: ${s(runUrl)}`);
 
@@ -143,7 +154,7 @@ export function renderSummary(state, now) {
     L.push('');
   }
   L.push('Rezumatul ultimelor 7 zile pentru elvo.io.');
-  L.push(`Verificari: ${runs.length} verificari, din care ${clean} fara probleme.`);
+  L.push(`Au rulat ${runs.length} verificari, ${clean} fara probleme.`);
   L.push('');
   L.push(`Probleme deschise acum: ${openMain.length}`);
   for (const [label, items] of groupBy(openMain, (p) => p.label)) L.push(`  - ${s(label)}: ${items.length}`);
