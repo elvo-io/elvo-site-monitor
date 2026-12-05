@@ -19,7 +19,8 @@ export function extractLinks(html, pageUrl) {
 
   const abs = (v) => {
     if (!v || SKIP_SCHEME.test(v)) return null;
-    try { return new URL(v.trim(), base); } catch { return null; }
+    const t = v.trim();
+    try { return new URL(t, t.startsWith('#') ? pageUrl : base); } catch { return null; }
   };
   const addAsset = (v) => {
     const u = abs(v);
@@ -32,7 +33,8 @@ export function extractLinks(html, pageUrl) {
     const u = abs(href);
     if (!u || !/^https?:$/.test(u.protocol)) continue;
     if (u.origin === origin) {
-      const id = u.hash.slice(1);
+      let id = u.hash.slice(1);
+      try { id = decodeURIComponent(id); } catch { /* keep raw */ }
       u.hash = '';
       internal.add(u.href);
       if (id && id !== 'top') {
@@ -52,7 +54,7 @@ export function extractLinks(html, pageUrl) {
   for (const s of root.querySelectorAll('script[src]')) addAsset(s.getAttribute('src'));
   for (const i of root.querySelectorAll('img[src]')) addAsset(i.getAttribute('src'));
   for (const el of root.querySelectorAll('img[srcset], source[srcset]')) {
-    for (const cand of el.getAttribute('srcset').split(',')) {
+    for (const cand of el.getAttribute('srcset').split(/,\s+/)) {
       const url = cand.trim().split(/\s+/)[0];
       if (url) addAsset(url);
     }

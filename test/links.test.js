@@ -47,3 +47,19 @@ test('same-origin relative to pageUrl (staging)', () => {
   assert.deepEqual(s.internal, ['https://staging.elvo.io/x?y=1']);
   assert.deepEqual(s.anchors, [{ url: 'https://staging.elvo.io/x?y=1', id: 'z' }]);
 });
+
+test('bare #id resolves against pageUrl, not <base>', () => {
+  const s = extractLinks('<base href="https://elvo.io/"><a href="#faq">f</a><a href=" #x">g</a>', 'https://elvo.io/ro');
+  assert.deepEqual(s.anchors, [{ url: 'https://elvo.io/ro', id: 'faq' }, { url: 'https://elvo.io/ro', id: 'x' }]);
+  assert.deepEqual(s.internal, ['https://elvo.io/ro']);
+});
+
+test('data URI in srcset yields no bogus asset', () => {
+  const s = extractLinks('<img srcset="data:image/gif;base64,R0lG 1x, /img/a.webp 2x">', 'https://elvo.io/');
+  assert.deepEqual(s.assets, ['https://elvo.io/img/a.webp']);
+});
+
+test('percent-encoded anchor id is decoded', () => {
+  const s = extractLinks('<a href="/#caf%C3%A9">c</a><a href="/#%E0%A4%A">bad</a>', 'https://elvo.io/');
+  assert.deepEqual(s.anchors.map((a) => a.id), ['café', '%E0%A4%A']);
+});

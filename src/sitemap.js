@@ -10,6 +10,7 @@ async function getXml(url) {
 }
 
 export async function getSitemapUrls(base) {
+  base = base.replace(/\/+$/, '');
   const indexXml = await getXml(`${base}/sitemap-index.xml`);
   let urls;
   if (/<sitemapindex[\s>]/.test(indexXml)) {

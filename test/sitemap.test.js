@@ -40,3 +40,7 @@ test('500 on index rejects', async () => {
 test('500 on child rejects', async () => {
   await assert.rejects(getSitemapUrls(base + '/child500'), { message: 'sitemap_unreachable:500' });
 });
+
+test('trailing slash on base is trimmed', async () => {
+  assert.deepEqual(await getSitemapUrls(base + '/direct/'), ['https://elvo.io/z']);
+});
