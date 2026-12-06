@@ -1,6 +1,6 @@
 name: debug-probe
-# Temporary: which single tier 1 probes a GitHub runner gets blocked on (index + status only,
-# no URLs printed). Removed right after.
+# Temporary: replays tier 1 page + link + asset volume from a runner and reports which kind of
+# request gets blocked first (kind, index, status only, no URLs). Removed right after.
 on:
   push:
     branches: [main]
@@ -20,21 +20,22 @@ jobs:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       - run: |
           cat > probe.mjs <<'EOF'
-          const { fetchUrl } = await import('./src/http.js');
-          const { config } = await import('./src/config.js');
-          const B = 'https://elvo.io';
-          const probes = [
-            ...config.SENSITIVE_PATHS.map((p) => ['sensitive', B + p, { maxRedirects: 0 }]),
-            ...config.REQUIRED_FILES.map((p) => ['required', B + p, {}]),
-            ['contact-get', B + '/api/contact.php', {}],
-            ['contact-post', B + '/api/contact.php', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: '' }],
-            ['sub-my', 'https://my.elvo.io/auth/login', {}],
-            ['sub-manual', 'https://manual.elvo.io/', {}],
-          ];
-          let i = 0;
-          for (const [kind, url, opts] of probes) {
-            const r = await fetchUrl(url, opts);
-            console.log('probe', i++, kind, r.status, r.blocked ? 'BLOCKED' : '', r.headers?.['cf-mitigated'] || '');
-          }
+          const { fetchUrl, mapLimit } = await import('./src/http.js');
+          const { getSitemapUrls } = await import('./src/sitemap.js');
+          const { extractLinks } = await import('./src/links.js');
+          const t0 = Date.now();
+          const pages = await getSitemapUrls('https://elvo.io', { fetch: fetchUrl });
+          const internal = new Set(); const assets = new Set();
+          const log = [];
+          let n = 0;
+          const hit = async (kind, u, opts) => { const i = ++n; const r = await fetchUrl(u, opts); log.push({ i, kind, s: r.status, b: r.blocked, m: r.headers?.['cf-mitigated'] || '', ext: (u.split('?')[0].match(/\.[a-z0-9]+$/i) || [''])[0], t: Date.now() - t0 }); return r; };
+          await mapLimit(pages, 4, async (u) => { const r = await hit('page', u); const l = extractLinks(r.body || '', u); l.internal.forEach((x) => internal.add(x)); l.assets.forEach((x) => assets.add(x)); });
+          const pageSet = new Set(pages);
+          await mapLimit([...internal].filter((x) => !pageSet.has(x)), 4, (u) => hit('link', u));
+          await mapLimit([...assets], 4, (u) => hit('asset', u));
+          const counts = {};
+          for (const x of log) { const k = `${x.kind}:${x.s}${x.b ? ':BLOCKED' : ''}${x.m ? ':' + x.m : ''}`; counts[k] = (counts[k] || 0) + 1; }
+          console.log('counts', JSON.stringify(counts), 'total', n, 'ms', Date.now() - t0);
+          console.log('blocked', JSON.stringify(log.filter((x) => x.b).slice(0, 8)));
           EOF
           node probe.mjs
