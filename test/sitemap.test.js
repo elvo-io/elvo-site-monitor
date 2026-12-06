@@ -44,3 +44,17 @@ test('500 on child rejects', async () => {
 test('trailing slash on base is trimmed', async () => {
   assert.deepEqual(await getSitemapUrls(base + '/direct/'), ['https://elvo.io/z']);
 });
+
+test('rehostFrom rewrites production URLs in the index and the child sitemaps to the base host', async () => {
+  const prod = 'https://elvo.io';
+  const staging = 'https://staging.elvo.io';
+  const body = {
+    [`${staging}/sitemap-index.xml`]: `<sitemapindex><sitemap><loc>${prod}/sitemap-0.xml</loc></sitemap></sitemapindex>`,
+    [`${staging}/sitemap-0.xml`]: urlset([`${prod}/`, `${prod}/ro`, `${staging}/about`, 'https://other.example/x']),
+  };
+  const asked = [];
+  const fetchFn = async (u) => { asked.push(u); return body[u] ? { status: 200, body: body[u] } : { status: 404, body: '' }; };
+  const urls = await getSitemapUrls(staging, { fetch: fetchFn, rehostFrom: prod });
+  assert.deepEqual(asked, [`${staging}/sitemap-index.xml`, `${staging}/sitemap-0.xml`]);
+  assert.deepEqual(urls, [`${staging}/`, `${staging}/ro`, `${staging}/about`, 'https://other.example/x']);
+});

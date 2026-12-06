@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderAlert, renderSummary, renderMonitorFailure, sendMail, whenRo } from '../src/email.js';
+import { renderAlert, renderSummary, renderMonitorFailure, renderFixReport, sendMail, whenRo } from '../src/email.js';
 import { makeProblem } from '../src/problem.js';
 
 const DASH = /[\u2013\u2014]/;
@@ -253,4 +253,119 @@ test('sendMail without transport names only missing variables', async () => {
   } finally {
     keys.forEach((k) => (saved[k] === undefined ? delete process.env[k] : (process.env[k] = saved[k])));
   }
+});
+
+// ---- fix report (phase 2) ----
+const FIXRUN = 'https://github.com/elvo-io/elvo-website/actions/runs/9';
+const linkProblem = () => P('link', '/blog/missing', { foundOn: ['https://elvo.io/about'] });
+const fixed = (extra = {}) => renderFixReport({
+  outcome: 'fixed', problems: [linkProblem()], branch: 'monitor-fix/20261206-abc', runUrl: FIXRUN,
+  summary: 'Am scos linkul către articolul care nu mai există de pe pagina Despre noi.', changedFiles: ['src/pages/about.astro'],
+  ...extra,
+});
+
+test('report-fix fixed subject and body', () => {
+  const r = fixed();
+  assert.equal(r.subject, 'elvo.io: am reparat pe site-ul de test: un link de pe site duce la o pagină care nu există');
+  const lines = top(r.text).trim().split('\n').filter(Boolean);
+  assert.deepEqual(lines, [
+    'Am găsit o problemă și am reparat-o pe site-ul de test.',
+    'Ce nu mergea: Un link de pe site duce la o pagină de eroare.',
+    'Ce am schimbat: Am scos linkul către articolul care nu mai există de pe pagina Despre noi.',
+    'Am verificat apoi tot site-ul de test: totul merge, inclusiv ce nu am atins.',
+    'Pe site-ul live nu se schimbă nimic fără acordul tău. Scrie-mi „da” și o pun pe live, sau „nu” și o șterg.',
+  ]);
+  assert.ok(r.text.includes('inclusiv ce nu am atins'));
+  assert.ok(r.text.includes('Scrie-mi „da”'));
+  // Technical detail only below the Claude line.
+  for (const x of ['monitor-fix/20261206-abc', 'src/pages/about.astro', 'https://staging.elvo.io/about', FIXRUN, 'https://elvo.io/blog/missing']) {
+    assert.ok(tail(r.text).includes(x), x);
+    assert.ok(!top(r.text).includes(x), x);
+  }
+  assert.match(r.html, /<pre/);
+});
+
+test('report-fix failed says staging restored', () => {
+  const after = P('overflow', '/partners', { viewport: 'mobile' });
+  const r = renderFixReport({
+    outcome: 'failed', problems: [linkProblem()], branch: 'monitor-fix/20261206-abc', runUrl: FIXRUN,
+    summary: 'Am scos linkul.', changedFiles: ['src/styles/globals.css'], recheck: { newProblems: [after], stillThere: [] },
+  });
+  assert.equal(r.subject, 'elvo.io: nu am reușit să repar automat: un link de pe site duce la o pagină care nu există');
+  const t = top(r.text);
+  assert.ok(t.includes('Ce nu merge: Un link de pe site duce la o pagină de eroare.'));
+  assert.ok(t.includes('pagina /partners iese din ecran pe telefon'));
+  assert.ok(t.includes('Site-ul de test a revenit la versiunea de dinainte. Site-ul live nu a fost atins.'));
+  assert.ok(t.includes('Ce urmează: Mă uit eu la ea în prima sesiune în care lucrăm pe site.'));
+  assert.ok(tail(r.text).includes('new after fix: overflow'));
+});
+
+test('report-fix failed: still there after the fix, and a build failure that never reached staging', () => {
+  const still = renderFixReport({ outcome: 'failed', problems: [linkProblem()], runUrl: FIXRUN, recheck: { newProblems: [], stillThere: [linkProblem()] } });
+  assert.ok(top(still.text).includes('problema era tot acolo'));
+  assert.ok(top(still.text).includes('Site-ul de test a revenit la versiunea de dinainte.'));
+  const build = renderFixReport({ outcome: 'failed', problems: [linkProblem()], runUrl: FIXRUN, cause: 'pnpm build exited 1: Error in src/x.astro' });
+  const t = top(build.text);
+  assert.ok(t.includes('Nu am pus nimic pe site-ul de test, iar site-ul live nu a fost atins.'));
+  assert.ok(!t.includes('revenit'));
+  assert.ok(!t.includes('pnpm'));
+  assert.ok(tail(build.text).includes('cause: pnpm build exited 1'));
+});
+
+test('report-fix not_fixable and copy_proposal subjects, bodies and next steps', () => {
+  const nf = renderFixReport({ outcome: 'not_fixable', problems: [linkProblem()], runUrl: FIXRUN, cause: 'no files changed' });
+  assert.equal(nf.subject, 'elvo.io: nu pot repara automat: un link de pe site duce la o pagină care nu există');
+  assert.ok(top(nf.text).includes('De ce nu o repar automat: Nu am găsit în codul site-ului o schimbare sigură care s-o repare.'));
+  assert.ok(top(nf.text).includes('Site-ul de test și site-ul live nu au fost atinse.'));
+  assert.ok(top(nf.text).includes('Ce urmează: Mă uit eu la ea în prima sesiune în care lucrăm pe site.'));
+  assert.ok(tail(nf.text).includes('cause: no files changed'));
+  const why = renderFixReport({ outcome: 'not_fixable', problems: [linkProblem()], runUrl: FIXRUN, summary: 'Linkul vine dintr-un articol scris de echipa de marketing' });
+  assert.ok(top(why.text).includes('De ce nu o repar automat: Linkul vine dintr-un articol scris de echipa de marketing.'));
+
+  const cp = renderFixReport({
+    outcome: 'copy_proposal', problems: [linkProblem()], runUrl: FIXRUN,
+    summary: 'În textul paginii Despre noi, linkul „citește mai mult” poate trimite la /blog în loc de articolul șters.',
+    changedFiles: ['src/i18n/en.ts'], patch: '--- a/src/i18n/en.ts\n+++ b/src/i18n/en.ts\n-old\n+new',
+  });
+  assert.equal(cp.subject, 'elvo.io: am nevoie de decizia ta: un link de pe site duce la o pagină care nu există');
+  const t = top(cp.text);
+  assert.ok(t.includes('Ce propun: În textul paginii Despre noi'));
+  assert.ok(t.includes('Textele de pe site se schimbă doar cu acordul tău'));
+  assert.ok(!t.includes('src/i18n'));
+  assert.ok(tail(cp.text).includes('+++ b/src/i18n/en.ts'));
+});
+
+test('fix reports: diacritics, no dash, no cedilla, and the only ask is the production go', () => {
+  const evil = 'Am mutat linkul \u2014 pe pagina ţintă \u2013 şi gata';
+  const all = [
+    fixed({ summary: evil }),
+    renderFixReport({ outcome: 'failed', problems: [linkProblem()], runUrl: FIXRUN, recheck: { newProblems: [], stillThere: [linkProblem()] } }),
+    renderFixReport({ outcome: 'not_fixable', problems: [linkProblem()], runUrl: FIXRUN, summary: evil }),
+    renderFixReport({ outcome: 'copy_proposal', problems: [linkProblem()], runUrl: FIXRUN, summary: evil }),
+  ];
+  for (const r of all) {
+    const blob = r.subject + r.text + r.html;
+    assert.ok(!DASH.test(blob), r.subject);
+    assert.ok(!CEDILLA.test(blob), r.subject);
+    assert.ok(r.subject.startsWith('elvo.io'), r.subject);
+    assert.ok(r.text.includes('ă') && r.text.includes('ț'), r.subject);
+    assert.ok(r.text.includes(MARK));
+    assert.ok(!/(pornește|deschide|\bcere\b|rulează|intră pe)/i.test(top(r.text).replace(/nu se deschide/g, '')), r.subject);
+  }
+  assert.ok(all[0].text.includes('Ce am schimbat: Am mutat linkul - pe pagina țintă - și gata.'));
+  assert.ok(top(all[0].text).includes('Scrie-mi'));
+  for (const r of all.slice(1)) assert.ok(!top(r.text).includes('Scrie-mi'), r.subject);
+});
+
+test('fix report for one cause on many pages names how many places', () => {
+  const ps = Array.from({ length: 12 }, (_, i) => P('overflow', `/p${i}`, { viewport: 'mobile' }));
+  const r = fixed({ problems: ps });
+  assert.equal(r.subject, 'elvo.io: am reparat pe site-ul de test: pagina /p0 iese din ecran pe telefon (și în încă 11 locuri)');
+  assert.ok(top(r.text).includes('Apare în 12 locuri:'));
+  assert.ok(top(r.text).includes('și încă 2'));
+});
+
+test('fixed without a summary still reads as a sentence', () => {
+  const r = fixed({ summary: '' });
+  assert.ok(top(r.text).includes('Ce am schimbat: o modificare mică în codul site-ului.'));
 });

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { runTier1 } from '../src/tier1.js';
 import { makeProblem, CHECKS } from '../src/problem.js';
+import { config } from '../src/config.js';
 
 const servers = [];
 afterEach(async () => {
@@ -14,10 +15,12 @@ const CHALLENGE = { status: 403, headers: { 'cf-mitigated': 'challenge' }, body:
 
 async function startSite({ routes = {}, hsts = true, intercept } = {}) {
   const hits = new Map();
+  const auths = [];
   let base;
   const server = http.createServer((req, res) => {
     const path = req.url;
     hits.set(path, (hits.get(path) || 0) + 1);
+    auths.push(req.headers.authorization || '');
     const defaults = {
       '/sitemap-index.xml': { type: 'application/xml', body: `<sitemapindex><sitemap><loc>${base}/sitemap-0.xml</loc></sitemap></sitemapindex>` },
       '/sitemap-0.xml': { type: 'application/xml', body: `<urlset>${['/', '/ro', '/about'].map((p) => `<url><loc>${base}${p}</loc></url>`).join('')}</urlset>` },
@@ -44,7 +47,7 @@ async function startSite({ routes = {}, hsts = true, intercept } = {}) {
   servers.push(server);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
-  return { base, hits };
+  return { base, hits, auths };
 }
 
 const checks = (ps) => ps.map((p) => p.check).sort();
@@ -240,4 +243,30 @@ test('monitor_blocked actual carries blocked count and the first blocked status 
   assert.match(out[0].actual, /^\d+ cereri blocate; prima: 429 http/);
   assert.ok(out[0].actual.includes('/about'));
   assert.ok(!/[\u2013\u2014]/.test(out[0].actual));
+});
+
+test('target staging passes auth and skips prod-only checks', async () => {
+  // A staging-like site: no HSTS, a contact endpoint that misbehaves for the monitor.
+  const s = await startSite({
+    hsts: false,
+    routes: { '/api/contact.php': { status: 500, body: 'x' }, '/api/contact-token.php': { status: 500, body: 'x' } },
+  });
+  const out = await runTier1({
+    base: s.base, auth: 'u:p', skip: config.STAGING_SKIP,
+    tlsHost: 'x.test', tlsFn: async () => 1, subdomains: [`${s.base}/sub-bad`],
+  });
+  assert.deepEqual(out, []);
+  assert.ok(s.auths.length > 5);
+  assert.ok(s.auths.every((a) => a === `Basic ${Buffer.from('u:p').toString('base64')}`));
+  for (const c of ['tls', 'subdomain', 'security_header', 'contact_api']) assert.ok(config.STAGING_SKIP.includes(c), c);
+  // The same site without skip reports exactly those checks, so the skip is what hid them.
+  const prodLike = await runTier1({ base: s.base, tlsHost: 'x.test', tlsFn: async () => 1, subdomains: [`${s.base}/sub-bad`] });
+  assert.deepEqual(checks(prodLike), ['contact_api', 'contact_api', 'security_header', 'subdomain', 'tls']);
+  assert.ok(s.auths.slice(-3).every((a) => a === ''));
+});
+
+test('only: skipped checks are never re-run or reported', async () => {
+  const s = await startSite({ hsts: false });
+  const old = makeProblem({ check: 'security_header', url: `${s.base}/`, expected: 'x', actual: 'y', job: 'tier1' });
+  assert.deepEqual(await runTier1({ base: s.base, only: [old], skip: config.STAGING_SKIP }), []);
 });

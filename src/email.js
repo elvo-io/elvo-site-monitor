@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import { config } from './config.js';
 import { CHECKS, UNKNOWN_CHECK, GRAVITY_ORDER, checkDef, fill, pageOf, phrase } from './problem.js';
 
 const MAX_LISTED = 10;
@@ -82,15 +83,18 @@ function capped(lines, indent = '  ') {
   return out;
 }
 
+const placesOf = (items) => [...new Set(items.map((x) => s(pageOf(x.url).page)))];
+
+function whereLines(items) {
+  const pages = placesOf(items);
+  return pages.length > 1 ? [`Apare în ${count(pages.length, 'loc', 'locuri')}:`, ...capped(pages)] : [];
+}
+
 function problemBlock(items) {
   const p = items[0];
   const d = defFor(p);
   const L = [`Ce nu merge: ${s(fill(d.what, p.url))}`];
-  const pages = [...new Set(items.map((x) => s(pageOf(x.url).page)))];
-  if (pages.length > 1) {
-    L.push(`Apare în ${count(pages.length, 'loc', 'locuri')}:`);
-    L.push(...capped(pages));
-  }
+  L.push(...whereLines(items));
   L.push(`Cât de grav e: ${cap(d.gravity)}. ${d.why}`);
   L.push(`Ce urmează: ${d.next}`);
   return L;
@@ -249,6 +253,127 @@ export function renderMonitorFailure(error, job, runUrl, now = new Date()) {
   const { text, html } = finish(L);
   return { subject: 'elvo.io: monitorul are o problemă (site-ul poate fi în regulă)', text, html };
 }
+// ---- repair report (phase 2) ----
+// result = { outcome, problems, branch?, summary?, cause?, changedFiles?, recheck?, patch?, stagingDeployed?, runUrl }
+// - outcome: 'fixed' | 'failed' | 'not_fixable' | 'copy_proposal'; problems: the group that was worked on.
+// - summary: plain Romanian from the agent (what changed, why it cannot be fixed, or the copy proposal). Shown on top.
+// - cause: technical reason (diff guard, build output). Shown only below the Claude line, like patch.
+// - recheck: { newProblems, stillThere, blocked? } from the staging re-check (compareRecheck in elvo-website).
+//   Its presence (or stagingDeployed: true) means the branch reached staging, so staging was put back.
+const OUTCOMES = ['fixed', 'failed', 'not_fixable', 'copy_proposal'];
+const PATCH_MAX = 20000;
+const NEXT_SESSION = 'Ce urmează: Mă uit eu la ea în prima sesiune în care lucrăm pe site.';
+
+// Text written by the agent: comma-below diacritics, no dashes, one line, ending in a full stop.
+function agentSentence(v) {
+  const t = s(v)
+    .replace(/\u015f/g, '\u0219').replace(/\u015e/g, '\u0218').replace(/\u0163/g, '\u021b').replace(/\u0162/g, '\u021a')
+    .replace(/\s+/g, ' ').trim();
+  if (!t) return '';
+  return /[.!?]$/.test(t) ? t : `${t}.`;
+}
+
+function stagingLink(p) {
+  try {
+    const u = new URL((p.foundOn && p.foundOn[0]) || p.url);
+    return `${config.STAGING}${u.pathname}${u.search}${u.hash}`;
+  } catch {
+    return '';
+  }
+}
+
+export function renderFixReport(result) {
+  const r = result || {};
+  if (!OUTCOMES.includes(r.outcome)) throw new Error(`unknown outcome: ${s(r.outcome)}`);
+  if (!Array.isArray(r.problems) || r.problems.length === 0) throw new Error('result has no problems');
+  const groups = sortedGroups(r.problems);
+  const first = groups[0][1][0];
+  const places = placesOf(r.problems).length;
+  const name = s(phrase(first)) + (places > 1 ? ` (și în încă ${count(places - 1, 'loc', 'locuri')})` : '');
+  const recheck = r.recheck || null;
+  const newProblems = (recheck && recheck.newProblems) || [];
+  const stillThere = (recheck && recheck.stillThere) || [];
+  const summary = agentSentence(r.summary);
+
+  const whatBroke = (label, withGravity) => {
+    const L = [];
+    for (const [, items] of groups) {
+      const d = defFor(items[0]);
+      L.push(`${label}: ${s(fill(d.what, items[0].url))}`);
+      L.push(...whereLines(items));
+      if (withGravity) L.push(`Cât de grav e: ${cap(d.gravity)}. ${d.why}`);
+    }
+    return L;
+  };
+
+  let subject;
+  const L = [];
+  if (r.outcome === 'fixed') {
+    subject = `elvo.io: am reparat pe site-ul de test: ${name}`;
+    L.push('Am găsit o problemă și am reparat-o pe site-ul de test.', '');
+    L.push(...whatBroke('Ce nu mergea', false));
+    L.push(`Ce am schimbat: ${summary || 'o modificare mică în codul site-ului.'}`);
+    L.push('Am verificat apoi tot site-ul de test: totul merge, inclusiv ce nu am atins.');
+    L.push('Pe site-ul live nu se schimbă nimic fără acordul tău. Scrie-mi „da” și o pun pe live, sau „nu” și o șterg.');
+  } else if (r.outcome === 'failed') {
+    subject = `elvo.io: nu am reușit să repar automat: ${name}`;
+    L.push('Am încercat să repar o problemă pe site-ul de test, dar nu a mers.', '');
+    L.push(...whatBroke('Ce nu merge', true));
+    const why = [];
+    if (stillThere.length) why.push('După reparație, problema era tot acolo pe site-ul de test.');
+    if (newProblems.length) {
+      const more = newProblems.length > 1 ? ` și încă ${count(newProblems.length - 1, 'problemă', 'probleme')}` : '';
+      why.push(`Reparația a stricat altceva pe site-ul de test: ${s(phrase(newProblems[0]))}${more}.`);
+    }
+    if (!why.length && recheck) why.push('Verificarea de după reparație nu s-a putut face până la capăt, așa că nu pot spune că e reparată.');
+    if (!why.length) why.push('Reparația nu a trecut de verificările automate.');
+    L.push(`Ce s-a întâmplat: ${why.join(' ')}`);
+    if (recheck || r.stagingDeployed === true) L.push('Site-ul de test a revenit la versiunea de dinainte. Site-ul live nu a fost atins.');
+    else L.push('Nu am pus nimic pe site-ul de test, iar site-ul live nu a fost atins.');
+    L.push(NEXT_SESSION);
+  } else if (r.outcome === 'not_fixable') {
+    subject = `elvo.io: nu pot repara automat: ${name}`;
+    L.push('Am găsit o problemă pe care nu o pot repara automat.', '');
+    L.push(...whatBroke('Ce nu merge', true));
+    const fallback = (r.changedFiles || []).length
+      ? 'Reparația ar fi schimbat fișiere de setări ale site-ului, pe care nu le schimb singur.'
+      : 'Nu am găsit în codul site-ului o schimbare sigură care s-o repare.';
+    L.push(`De ce nu o repar automat: ${summary || fallback}`);
+    L.push('Site-ul de test și site-ul live nu au fost atinse.');
+    L.push(NEXT_SESSION);
+  } else {
+    subject = `elvo.io: am nevoie de decizia ta: ${name}`;
+    L.push('Am găsit o problemă care se rezolvă schimbând un text de pe site.', '');
+    L.push(...whatBroke('Ce nu merge', true));
+    L.push(`Ce propun: ${summary || 'o schimbare de text pe pagina respectivă.'}`);
+    L.push('Textele de pe site se schimbă doar cu acordul tău, așa că nu am schimbat nimic, nici pe site-ul de test, nici pe cel live.');
+    L.push('Ce urmează: Îți arăt propunerea în prima sesiune în care lucrăm pe site și o pun doar dacă ești de acord.');
+  }
+  L.push('');
+
+  L.push(MARK);
+  L.push(`outcome: ${s(r.outcome)}`);
+  if (r.branch) L.push(`branch: ${s(r.branch)}`);
+  if ((r.changedFiles || []).length) L.push(`changed files: ${r.changedFiles.map(s).join(', ')}`);
+  if (r.outcome === 'fixed') {
+    const link = stagingLink(first);
+    if (link) L.push(`staging: ${link}`);
+  }
+  L.push(...techProblems(groups));
+  for (const p of stillThere) L.push(`still there after fix: ${s(p.check)} ${s(p.url)}${p.viewport ? ` (${s(p.viewport)})` : ''}`);
+  for (const p of newProblems) L.push(`new after fix: ${s(p.check)} ${s(p.url)}${p.viewport ? ` (${s(p.viewport)})` : ''} actual ${s(p.actual)}`);
+  if (recheck && recheck.blocked) L.push('recheck: blocked');
+  if (r.cause) L.push(`cause: ${s(r.cause)}`);
+  if (r.patch) {
+    const patch = s(r.patch);
+    L.push('patch:', patch.length > PATCH_MAX ? `${patch.slice(0, PATCH_MAX)}\n... (cut at ${PATCH_MAX} characters)` : patch);
+  }
+  if (r.runUrl) L.push(`run: ${s(r.runUrl)}`);
+
+  const { text, html } = finish(L);
+  return { subject: s(subject), text, html };
+}
+
 export async function sendMail(message, transport) {
   let t = transport;
   const from = process.env.SMTP_USER;

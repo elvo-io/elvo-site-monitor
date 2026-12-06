@@ -53,3 +53,22 @@ test('blocked chatbot gives exactly one monitor_blocked and drops other problems
   const out = await runTier2Job({}, s.deps);
   assert.deepEqual(out.map((p) => p.check), ['monitor_blocked']);
 });
+
+test('target options reach the browser tier, and a skipped chatbot is never called', async () => {
+  let got;
+  const calls = { chat: 0 };
+  const deps = {
+    runTier2: async (opts) => { got = opts; return [mk('overflow')]; },
+    checkChatbot: async () => { calls.chat++; return [mk('chatbot')]; },
+  };
+  const target = { base: 'https://staging.elvo.io', auth: 'u:p', skip: ['chatbot', 'lang_redirect'] };
+  const out = await runTier2Job({ ...target }, deps);
+  assert.deepEqual(out.map((p) => p.check), ['overflow']);
+  assert.equal(calls.chat, 0);
+  assert.equal(got.base, target.base);
+  assert.equal(got.auth, 'u:p');
+  assert.deepEqual(got.skip, target.skip);
+  // A recheck of a chatbot problem on staging also never calls the paid chatbot.
+  await runTier2Job({ ...target, only: [mk('chatbot')] }, deps);
+  assert.equal(calls.chat, 0);
+});

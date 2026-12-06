@@ -31,7 +31,7 @@ const HOME = page(`
     if(location.pathname==='/' && l.indexOf('ro')===0) location.replace('/ro');
   </script>`);
 
-async function startSite(extra = {}) {
+async function startSite(extra = {}, { auth } = {}) {
   const hits = new Map();
   const routes = {
     '/ok.html': { body: page('<h1>ok</h1>') },
@@ -52,6 +52,11 @@ async function startSite(extra = {}) {
   };
   const server = http.createServer((req, res) => {
     hits.set(req.url, (hits.get(req.url) || 0) + 1);
+    if (auth && req.headers.authorization !== `Basic ${Buffer.from(auth).toString('base64')}`) {
+      res.writeHead(401, { 'www-authenticate': 'Basic realm="staging"', 'content-type': 'text/html' });
+      res.end('auth required');
+      return;
+    }
     const spec = routes[req.url] || { status: 404, body: 'nf' };
     res.writeHead(spec.status || 200, { 'content-type': spec.type || 'text/html', ...spec.headers });
     res.end(spec.body || '');
@@ -168,4 +173,22 @@ test('samplePages is deterministic and complete', () => {
   assert.ok(!a.includes(`${b}/blog/aaa`));
   assert.equal(new Set(a).size, a.length);
   assert.equal(samplePages([`${b}/`]).length, 21 + 4 + 3 + 1);
+});
+
+test('target staging: Basic Auth reaches every page and subresource through httpCredentials', async () => {
+  const s = await startSite({}, { auth: 'u:p' });
+  // Without credentials every page is a 401: the auth requirement is real.
+  assert.deepEqual(checks(await run(s, '/ok.html')), ['page']);
+  assert.deepEqual(await run(s, '/ok.html', { auth: 'u:p' }), []);
+  assert.deepEqual(await runTier2({ base: s.base, pages: [`${s.base}/`], shotDir: shotDir(), auth: 'u:p', skip: config.STAGING_SKIP }), []);
+});
+
+test('target staging skips the language redirect (prod-only) but still checks the contact form', async () => {
+  const s = await startSite({
+    '/': { body: HOME.replace(/if\(location[^;]*;/, '') },
+    '/contact': { body: page('<input id="contact-form_token" value="">') },
+  });
+  const out = await runTier2({ base: s.base, pages: [`${s.base}/`], shotDir: shotDir(), skip: config.STAGING_SKIP });
+  assert.deepEqual(checks(out), ['contact_form']);
+  assert.ok(config.STAGING_SKIP.includes('lang_redirect'));
 });

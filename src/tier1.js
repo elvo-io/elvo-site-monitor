@@ -10,8 +10,13 @@ const hasId = (html, id) => new RegExp(`(?<![\\w-])(?:id|name)\\s*=\\s*(?:"${esc
 const describe = (r) => (r.status ? String(r.status) : r.error || 'no response');
 const is2xx = (r) => r.status >= 200 && r.status < 300;
 
-export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, tlsFn = tlsDaysLeft, stats } = {}) {
+// auth ('user:pass') is sent only to the base origin (staging Basic Auth). skip lists checks that are never
+// run or reported (prod-only checks on staging). rehostFrom rewrites sitemap URLs of that origin to base.
+export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, tlsFn = tlsDaysLeft, stats, auth, skip, rehostFrom } = {}) {
   base = base.replace(/\/+$/, '');
+  const origin = new URL(base).origin;
+  const skipped = new Set(skip || []);
+  const on = (check) => !skipped.has(check);
   const isProd = base === config.PROD;
   if (tlsHost === undefined && isProd) tlsHost = new URL(base).hostname;
   if (subdomains === undefined) subdomains = isProd ? ['https://my.elvo.io/auth/login', 'https://manual.elvo.io/'] : [];
@@ -23,7 +28,9 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
   const cache = new Map();
   const raw = async (url, opts) => {
     rawCount++;
-    const r = await fetchUrl(url, opts);
+    let own = false;
+    try { own = new URL(url).origin === origin; } catch { /* not a URL: fetchUrl reports it */ }
+    const r = await fetchUrl(url, auth && own ? { auth, ...opts } : opts);
     if (r.blocked) {
       blocked = true;
       blockedCount++;
@@ -114,7 +121,7 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
   // returns { urls } or { problem }; flags blocked when the sitemap request was challenged
   const checkSitemap = async () => {
     try {
-      return { urls: await getSitemapUrls(base, { fetch: get }) };
+      return { urls: await getSitemapUrls(base, { fetch: get, rehostFrom }) };
     } catch (e) {
       if (e.blocked) { blocked = true; return {}; }
       return { problem: P('sitemap', sitemapUrl, 'sitemap with at least one URL', e.message) };
@@ -126,7 +133,7 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
     // `actual` goes to the email only; publicLine() never prints it.
     if (blocked) return [P('monitor_blocked', base, 'normal responses', blockedCount ? `${blockedCount} cereri blocate; prima: ${firstBlocked}` : 'requests were challenged or rate limited')];
     const seen = new Set();
-    return problems.filter((p) => p && !seen.has(p.id) && seen.add(p.id));
+    return problems.filter((p) => p && on(p.check) && !seen.has(p.id) && seen.add(p.id));
   };
 
   // ---- re-run only the given problems ----
@@ -146,6 +153,7 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
       monitor_blocked: async () => { await get(`${base}/`); await get(sitemapUrl); return null; },
     };
     const out = await mapLimit(only, config.CONCURRENCY, async (orig) => {
+      if (!on(orig.check)) return null;
       const fn = run[orig.check];
       if (!fn) return orig; // unknown check: keep it, never silently resolve
       const p = await fn(orig);
@@ -196,14 +204,14 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
   }
 
   const independent = [
-    ...config.REQUIRED_FILES.map((p) => () => checkRequired(p)),
-    ...config.SENSITIVE_PATHS.map((p) => () => checkSensitive(p)),
-    () => checkHeader(),
-    () => checkContact(),
-    () => checkToken(),
-    ...(tlsHost ? [() => checkTls(tlsHost)] : []),
-    ...subdomains.map((u) => () => checkSubdomain(u)),
-  ];
+    ...config.REQUIRED_FILES.map((p) => ['required_file', () => checkRequired(p)]),
+    ...config.SENSITIVE_PATHS.map((p) => ['sensitive_path', () => checkSensitive(p)]),
+    ['security_header', () => checkHeader()],
+    ['contact_api', () => checkContact()],
+    ['contact_api', () => checkToken()],
+    ...(tlsHost ? [['tls', () => checkTls(tlsHost)]] : []),
+    ...subdomains.map((u) => ['subdomain', () => checkSubdomain(u)]),
+  ].filter(([check]) => on(check)).map(([, fn]) => fn);
   problems.push(...(await mapLimit(independent, config.CONCURRENCY, (t) => t())));
   return finish(problems);
 }

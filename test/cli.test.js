@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../src/cli.js';
@@ -158,4 +158,134 @@ test('failed alert mail leaves the state file unchanged', async () => {
 test('inherited names such as toString are unknown jobs', async () => {
   const s = setup();
   assert.equal(await main(['toString'], s.deps), 2);
+});
+
+// ---- phase 2: --json-out, --target staging, report-fix ----
+const { makeProblem } = await import('../src/problem.js');
+const { config } = await import('../src/config.js');
+
+const real = (check = 'link', url = 'https://elvo.io/blog/missing', extra = {}) =>
+  makeProblem({ check, url, expected: '2xx', actual: '404', job: 'tier1', foundOn: ['https://elvo.io/about'], ...extra });
+
+test('json-out writes confirmed problems with detail', async () => {
+  const s = setup({ runner: async () => [real()] });
+  const out = join(s.dir, 'out.json');
+  assert.equal(await main(['tier1', '--force', '--no-state', '--dry-run', '--json-out', out], s.deps), 0);
+  const j = JSON.parse(readFileSync(out, 'utf8'));
+  assert.equal(j.job, 'tier1');
+  assert.equal(j.target, 'production');
+  assert.equal(j.base, 'https://elvo.io');
+  assert.equal(j.checkedAt, DUE.toISOString());
+  assert.equal(j.blocked, false);
+  assert.equal(j.problems.length, 1);
+  const p = j.problems[0];
+  assert.equal(p.url, 'https://elvo.io/blog/missing');
+  assert.equal(p.actual, '404');
+  assert.equal(p.fixable, true);
+  assert.deepEqual(p.foundOn, ['https://elvo.io/about']);
+  assert.equal(s.mails.length, 0);
+});
+
+test('json-out keeps only confirmed problems, drops screenshot bytes, flags a blocked run', async () => {
+  let n = 0;
+  const shot = Buffer.from('\x89PNG....');
+  const s = setup({ runner: async () => (n++ === 0 ? [real(), real('overflow', 'https://elvo.io/x', { viewport: 'mobile', screenshot: shot })] : [real('overflow', 'https://elvo.io/x', { viewport: 'mobile', screenshot: shot })]) });
+  const out = join(s.dir, 'out.json');
+  await main(['tier1', '--force', '--no-state', '--dry-run', '--json-out', out], s.deps);
+  const j = JSON.parse(readFileSync(out, 'utf8'));
+  assert.deepEqual(j.problems.map((p) => p.check), ['overflow']);
+  assert.equal(j.problems[0].screenshot, undefined);
+  const b = setup({ runner: async () => [real('monitor_blocked', 'https://elvo.io')] });
+  const out2 = join(b.dir, 'out.json');
+  await main(['tier1', '--force', '--dry-run', '--json-out', out2], b.deps);
+  assert.equal(JSON.parse(readFileSync(out2, 'utf8')).blocked, true);
+});
+
+test('json-out never logs urls', async () => {
+  const s = setup({ runner: async () => [real(), real('asset', 'https://elvo.io/a.css')] });
+  const out = join(s.dir, 'out.json');
+  await main(['tier1', '--force', '--no-state', '--dry-run', '--json-out', out], s.deps);
+  const stdout = s.logs.join('\n');
+  assert.ok(!stdout.includes('http'), stdout);
+  assert.ok(!stdout.includes(out));
+  assert.match(stdout, /^tier1: 2 probleme .*reparabile automat: 2$/m);
+});
+
+test('json-out: a stale file is removed first, so a crashed run leaves no file', async () => {
+  const s = setup({ runner: async () => { throw new Error('boom'); } });
+  const out = join(s.dir, 'out.json');
+  writeFileSync(out, '{"problems":[]}');
+  assert.equal(await main(['tier1', '--force', '--dry-run', '--json-out', out], s.deps), 1);
+  assert.equal(existsSync(out), false);
+});
+
+test('target staging passes base, auth and skip list to the runner; the auth never reaches the log', async () => {
+  const seen = [];
+  const s = setup({ runner: async (opts) => { seen.push(opts); return []; }, extra: { env: { STAGING_BASIC_AUTH: 'u:secretpw' } } });
+  const out = join(s.dir, 'out.json');
+  assert.equal(await main(['tier1', '--target', 'staging', '--force', '--no-state', '--dry-run', '--json-out', out], s.deps), 0);
+  assert.equal(seen[0].base, config.STAGING);
+  assert.equal(seen[0].auth, 'u:secretpw');
+  assert.deepEqual(seen[0].skip, config.STAGING_SKIP);
+  for (const c of ['tls', 'subdomain', 'security_header', 'contact_api', 'chatbot', 'lang_redirect']) assert.ok(config.STAGING_SKIP.includes(c), c);
+  const j = JSON.parse(readFileSync(out, 'utf8'));
+  assert.equal(j.target, 'staging');
+  assert.equal(j.base, config.STAGING);
+  assert.ok(!JSON.stringify(j).includes('secretpw'));
+  assert.ok(!s.logs.join('\n').includes('secretpw'));
+});
+
+test('target staging: problems from a skipped check never reach the output even if a runner returns one', async () => {
+  const s = setup({ runner: async () => [real('security_header', 'https://staging.elvo.io/')], extra: { env: { STAGING_BASIC_AUTH: 'u:p' } } });
+  const out = join(s.dir, 'out.json');
+  await main(['tier1', '--target', 'staging', '--force', '--no-state', '--dry-run', '--json-out', out], s.deps);
+  assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')).problems, []);
+  assert.deepEqual(s.logs, ['tier1: 0 probleme']);
+});
+
+test('target staging without STAGING_BASIC_AUTH, an unknown target, or tier3 is refused', async () => {
+  const none = setup({ extra: { env: {} } });
+  assert.equal(await main(['tier1', '--target', 'staging', '--force'], none.deps), 2);
+  assert.equal(none.calls.runs, 0);
+  const bad = setup({ extra: { env: { STAGING_BASIC_AUTH: 'u:p' } } });
+  assert.equal(await main(['tier1', '--target', 'dev', '--force'], bad.deps), 2);
+  const t3 = setup({ extra: { env: { STAGING_BASIC_AUTH: 'u:p' }, runners: { tier3: async () => [] } } });
+  assert.equal(await main(['tier3', '--target', 'staging', '--force'], t3.deps), 2);
+  assert.ok(![...none.logs, ...bad.logs, ...t3.logs].join('\n').includes('http'));
+});
+
+const fixResult = (extra = {}) => ({
+  outcome: 'fixed',
+  problems: [real()],
+  branch: 'monitor-fix/20261206-abc123',
+  summary: 'Am scos linkul către articolul care nu mai există de pe pagina Despre noi',
+  changedFiles: ['src/pages/about.astro'],
+  runUrl: 'https://github.com/elvo-io/elvo-website/actions/runs/9',
+  ...extra,
+});
+
+test('report-fix sends the rendered fix report and logs no detail', async () => {
+  const s = setup();
+  const file = join(s.dir, 'result.json');
+  writeFileSync(file, JSON.stringify(fixResult()));
+  assert.equal(await main(['report-fix', '--result', file], s.deps), 0);
+  assert.equal(s.mails.length, 1);
+  assert.equal(s.mails[0].subject, 'elvo.io: am reparat pe site-ul de test: un link de pe site duce la o pagină care nu există');
+  assert.deepEqual(s.logs, ['report-fix: trimis']);
+});
+
+test('report-fix --dry-run logs only the subject; a missing or broken result sends a failure mail', async () => {
+  const s = setup();
+  const file = join(s.dir, 'result.json');
+  writeFileSync(file, JSON.stringify(fixResult()));
+  assert.equal(await main(['report-fix', '--result', file, '--dry-run'], s.deps), 0);
+  assert.equal(s.mails.length, 0);
+  assert.equal(s.logs.length, 1);
+  assert.ok(!s.logs[0].includes('http'));
+  writeFileSync(file, '{"outcome":"maybe","problems":[]}');
+  assert.equal(await main(['report-fix', '--result', file], s.deps), 1);
+  assert.equal(await main(['report-fix', '--result', join(s.dir, 'nope.json')], s.deps), 1);
+  assert.equal(s.mails.length, 2);
+  assert.ok(s.mails.every((m) => m.subject === 'elvo.io: monitorul are o problemă (site-ul poate fi în regulă)'));
+  assert.ok(!s.logs.join('\n').includes('http'));
 });

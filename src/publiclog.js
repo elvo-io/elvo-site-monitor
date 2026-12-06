@@ -6,6 +6,7 @@ const safe = (v) => {
 };
 
 // Public log line: only job, counts and check names. Never URLs or details.
+// With fixable problems it ends in "; reparabile automat: N".
 export function publicLine(job, problems) {
   const j = safe(job);
   if (!problems.length) return `${j}: 0 probleme`;
@@ -17,5 +18,7 @@ export function publicLine(job, problems) {
   const parts = [...counts.entries()]
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .map(([c, n]) => `${c} x${n}`);
-  return `${j}: ${problems.length} probleme (${parts.join(', ')}); detalii trimise pe email`;
+  // The private repair workflow greps the public log for "reparabile automat: [1-9]": a number, never detail.
+  const fixable = problems.filter((p) => p.fixable === true).length;
+  return `${j}: ${problems.length} probleme (${parts.join(', ')}); detalii trimise pe email${fixable ? `; reparabile automat: ${fixable}` : ''}`;
 }

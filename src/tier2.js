@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { config } from './config.js';
-import { mapLimit } from './http.js';
+import { fetchUrl, mapLimit } from './http.js';
 import { getSitemapUrls } from './sitemap.js';
 import { makeProblem } from './problem.js';
 
@@ -26,8 +26,17 @@ const isBlockedResponse = (status, headers) => status === 429 || ((status === 40
 const firstLine = (e) => String((e && e.message) || e).split('\n')[0].slice(0, 200);
 const short = (s, n = 300) => (s.length > n ? `${s.slice(0, n)}...` : s);
 
-export async function runTier2({ base = config.PROD, pages, expect404, shotDir = '.shots', viewports = config.VIEWPORTS, concurrency = config.CONCURRENCY, stats } = {}) {
+// auth ('user:pass') reaches the base origin only: the sitemap fetch and the browser (httpCredentials scoped
+// to the origin). skip lists checks that are never run or reported (prod-only checks on staging).
+export async function runTier2({ base = config.PROD, pages, expect404, shotDir = '.shots', viewports = config.VIEWPORTS, concurrency = config.CONCURRENCY, stats, auth, skip, rehostFrom } = {}) {
   base = base.replace(/\/+$/, '');
+  const skipped = new Set(skip || []);
+  const on = (check) => !skipped.has(check);
+  let httpCredentials;
+  if (auth) {
+    const i = String(auth).indexOf(':');
+    httpCredentials = { username: i < 0 ? String(auth) : auth.slice(0, i), password: i < 0 ? '' : auth.slice(i + 1), origin: new URL(base).origin };
+  }
   const baseHost = new URL(base).hostname;
   const ownHost = (h) => h === baseHost || h === 'elvo.io' || h.endsWith('.elvo.io');
   const homeUrl = `${base}/`;
@@ -35,7 +44,7 @@ export async function runTier2({ base = config.PROD, pages, expect404, shotDir =
   if (!pages) {
     let urls = [];
     try {
-      urls = await getSitemapUrls(base);
+      urls = await getSitemapUrls(base, { fetch: (u) => fetchUrl(u, auth && new URL(u).origin === new URL(base).origin ? { auth } : {}), rehostFrom });
     } catch (e) {
       // An unreachable sitemap is reported by tier 1; here we only browse the fixed pages.
       if (e.blocked) return [makeProblem({ check: 'monitor_blocked', url: base, expected: 'normal responses', actual: 'requests were challenged or rate limited', job: 'tier2' })];
@@ -62,7 +71,7 @@ export async function runTier2({ base = config.PROD, pages, expect404, shotDir =
   try {
     // Fresh context with analytics and every other foreign host blocked.
     const open = async (vp, { locale = 'en-US' } = {}) => {
-      const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, userAgent: config.UA, locale });
+      const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, userAgent: config.UA, locale, ...(httpCredentials ? { httpCredentials } : {}) });
       await ctx.route('**/*', (route) => {
         let host = '';
         try { const u = new URL(route.request().url()); host = /^https?:$/.test(u.protocol) ? u.hostname : baseHost; } catch { host = baseHost; }
@@ -263,7 +272,8 @@ export async function runTier2({ base = config.PROD, pages, expect404, shotDir =
     const tasks = pages.flatMap((u) => viewports.map((vp) => () => checkPage(u, vp)));
     if (pages.includes(homeUrl)) {
       tasks.push(...viewports.map((vp) => () => homeFeatures(vp)), ...viewports.map((vp) => () => langSwitcher(vp)));
-      tasks.push(() => countrySwitcher(desktop), () => langRedirect(desktop), () => contactForm(desktop));
+      tasks.push(() => countrySwitcher(desktop), () => contactForm(desktop));
+      if (on('lang_redirect')) tasks.push(() => langRedirect(desktop));
     }
     const failed = [];
     await mapLimit(tasks, concurrency, async (t) => {
@@ -273,7 +283,7 @@ export async function runTier2({ base = config.PROD, pages, expect404, shotDir =
     // A crashed task means the run is not trustworthy: surface it as a monitor failure, never as a pass.
     if (failed.length) throw failed[0];
     const seen = new Set();
-    return problems.filter((p) => !seen.has(p.id) && seen.add(p.id));
+    return problems.filter((p) => on(p.check) && !seen.has(p.id) && seen.add(p.id));
   } finally {
     await browser.close().catch(() => {});
   }

@@ -29,4 +29,8 @@ export const config = {
   CONCURRENCY: 4,
   RETRY_DELAY_MS: 120000,
   TLS_MIN_DAYS: 14,
+  // Checks that only make sense on production; skipped with --target staging. Staging has no HSTS,
+  // no own certificate or subdomains, a contact endpoint behind Basic Auth, no paid chatbot call, and
+  // the language redirect is not part of the site build.
+  STAGING_SKIP: ['tls', 'subdomain', 'security_header', 'contact_api', 'chatbot', 'lang_redirect'],
 };

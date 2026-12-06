@@ -35,3 +35,14 @@ test('publicLine never prints actual or urls of a monitor_blocked problem', () =
   assert.ok(!line.includes('https'));
   assert.ok(!line.includes('cereri'));
 });
+
+test('public line counts fixable', () => {
+  const two = publicLine('tier1', [p('link', 1, { fixable: true }), p('link', 2, { fixable: true })]);
+  assert.equal(two, 'tier1: 2 probleme (link x2); detalii trimise pe email; reparabile automat: 2');
+  const mixed = publicLine('tier1', [p('link', 1, { fixable: true }), p('tls', 2, { fixable: false })]);
+  assert.match(mixed, /; reparabile automat: 1$/);
+  // No suffix when nothing is fixable, so the repair workflow's grep for [1-9] never matches.
+  const none = publicLine('tier1', [p('tls', 1, { fixable: false }), p('link', 2)]);
+  assert.ok(!none.includes('reparabile'));
+  assert.ok(!publicLine('tier1', []).includes('reparabile'));
+});
