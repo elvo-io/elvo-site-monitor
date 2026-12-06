@@ -16,7 +16,6 @@ export const config = {
     '/.ftp-deploy-sync-state.json',
   ],
   REQUIRED_FILES: [
-    '/nu-exista-monitor-test',
     '/llms.txt',
     '/llms-full.txt',
     '/robots.txt',
