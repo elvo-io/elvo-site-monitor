@@ -300,6 +300,18 @@ test('report-fix failed says staging restored', () => {
   assert.ok(tail(r.text).includes('new after fix: overflow'));
 });
 
+test('report-fix failed with a failed staging restore does not claim staging was put back', () => {
+  const r = renderFixReport({
+    outcome: 'failed', problems: [linkProblem()], runUrl: FIXRUN, stagingDeployed: true, stagingRestored: false,
+    recheck: { newProblems: [], stillThere: [linkProblem()] },
+  });
+  const t = top(r.text);
+  assert.ok(t.includes('Site-ul de test a rămas pe versiunea cu reparația, pentru că nu am reușit să-l pun înapoi. Site-ul live nu a fost atins.'));
+  assert.ok(!t.includes('revenit'));
+  assert.ok(!/[–—şţ]/.test(r.text));
+  assert.ok(tail(r.text).includes('staging restore: failed'));
+});
+
 test('report-fix failed: still there after the fix, and a build failure that never reached staging', () => {
   const still = renderFixReport({ outcome: 'failed', problems: [linkProblem()], runUrl: FIXRUN, recheck: { newProblems: [], stillThere: [linkProblem()] } });
   assert.ok(top(still.text).includes('problema era tot acolo'));

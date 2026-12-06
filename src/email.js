@@ -261,6 +261,8 @@ export function renderMonitorFailure(error, job, runUrl, now = new Date()) {
 // - recheck: { newProblems, stillThere, blocked?, stagingBlocked? } from the re-check (compareRecheck in elvo-website):
 //   the full check of the local copy of the fixed build plus the smoke check of real staging.
 //   Its presence (or stagingDeployed: true) means the branch reached staging, so staging was put back.
+// - stagingRestored: false when putting staging back on main did not succeed (the report job knows the
+//   restore result); the email then says staging still has the attempted fix instead of claiming it was put back.
 // - A blocked staging smoke check: cause 'staging blocked' (or recheck.stagingBlocked: true); outcome failed.
 const OUTCOMES = ['fixed', 'failed', 'not_fixable', 'copy_proposal'];
 const PATCH_MAX = 20000;
@@ -334,7 +336,8 @@ export function renderFixReport(result) {
     if (!why.length && recheck) why.push('Verificarea de după reparație nu s-a putut face până la capăt, așa că nu pot spune că e reparată.');
     if (!why.length) why.push('Reparația nu a trecut de verificările automate.');
     L.push(`Ce s-a întâmplat: ${why.join(' ')}`);
-    if (recheck || stagingBlocked || r.stagingDeployed === true) L.push('Site-ul de test a revenit la versiunea de dinainte. Site-ul live nu a fost atins.');
+    if (r.stagingRestored === false) L.push('Site-ul de test a rămas pe versiunea cu reparația, pentru că nu am reușit să-l pun înapoi. Site-ul live nu a fost atins.');
+    else if (recheck || stagingBlocked || r.stagingDeployed === true) L.push('Site-ul de test a revenit la versiunea de dinainte. Site-ul live nu a fost atins.');
     else L.push('Nu am pus nimic pe site-ul de test, iar site-ul live nu a fost atins.');
     L.push(NEXT_SESSION);
   } else if (r.outcome === 'not_fixable') {
@@ -369,6 +372,7 @@ export function renderFixReport(result) {
   for (const p of stillThere) L.push(`still there after fix: ${s(p.check)} ${s(p.url)}${p.viewport ? ` (${s(p.viewport)})` : ''}`);
   for (const p of newProblems) L.push(`new after fix: ${s(p.check)} ${s(p.url)}${p.viewport ? ` (${s(p.viewport)})` : ''} actual ${s(p.actual)}`);
   if (recheck && recheck.blocked) L.push('recheck: blocked');
+  if (r.stagingRestored === false) L.push('staging restore: failed');
   if (r.cause) L.push(`cause: ${s(r.cause)}`);
   if (r.patch) {
     const patch = s(r.patch);
