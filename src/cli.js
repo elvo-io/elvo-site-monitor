@@ -2,6 +2,8 @@ import { pathToFileURL } from 'node:url';
 import { config } from './config.js';
 import { isDue } from './timeguard.js';
 import { runTier1 } from './tier1.js';
+import { runTier2 } from './tier2.js';
+import { checkChatbot } from './chatbot.js';
 import { confirm } from './confirm.js';
 import { loadState, saveState, diffState } from './state.js';
 import { renderAlert, renderMonitorFailure, sendMail as realSendMail } from './email.js';
@@ -12,10 +14,21 @@ function defaultRunUrl() {
   return s && r && id ? `${s}/${r}/actions/runs/${id}` : undefined;
 }
 
+// Tier 2 = browser checks + one production chatbot question. On a re-check the whole tier re-runs
+// (confirm() filters by id), except that the paid chatbot call is repeated only when it is what failed.
+export async function runTier2Job({ only } = {}) {
+  const redoBrowser = !only || only.some((p) => p.check !== 'chatbot');
+  const redoChat = !only || only.some((p) => p.check === 'chatbot' || p.check === 'monitor_blocked');
+  const browser = redoBrowser ? await runTier2() : [];
+  const all = browser.some((p) => p.check === 'monitor_blocked') ? browser : [...browser, ...(redoChat ? await checkChatbot(config.PROD) : [])];
+  const blocked = all.find((p) => p.check === 'monitor_blocked');
+  return blocked ? [blocked] : all;
+}
+
 // Public output rule: outside --dry-run, only publicLine() and fixed strings are logged.
 export async function main(argv, deps = {}) {
   const [job, ...flags] = argv;
-  const runners = deps.runners || { tier1: runTier1 };
+  const runners = deps.runners || { tier1: runTier1, tier2: runTier2Job };
   const send = deps.sendMail || realSendMail;
   const now = deps.now || (() => new Date());
   const log = deps.log || console.log;
