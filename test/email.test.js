@@ -285,6 +285,15 @@ test('report-fix fixed subject and body', () => {
   assert.match(r.html, /<pre/);
 });
 
+test('report-fix puts [TEST] first in the subject only when the result says test: true', () => {
+  const plain = fixed().subject;
+  assert.equal(fixed({ test: true }).subject, `[TEST] ${plain}`);
+  assert.equal(fixed({ test: false }).subject, plain);
+  assert.equal(fixed({ test: 'true' }).subject, plain);
+  const bad = renderFixReport({ outcome: 'failed', test: true, problems: [linkProblem()], runUrl: FIXRUN });
+  assert.ok(bad.subject.startsWith('[TEST] elvo.io: '));
+});
+
 test('report-fix failed says staging restored', () => {
   const after = P('overflow', '/partners', { viewport: 'mobile' });
   const r = renderFixReport({

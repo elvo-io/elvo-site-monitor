@@ -381,7 +381,7 @@ export function renderFixReport(result) {
   if (r.runUrl) L.push(`run: ${s(r.runUrl)}`);
 
   const { text, html } = finish(L);
-  return { subject: s(subject), text, html };
+  return { subject: s(`${r.test === true ? '[TEST] ' : ''}${subject}`), text, html };
 }
 
 export async function sendMail(message, transport) {
