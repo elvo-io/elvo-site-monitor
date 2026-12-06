@@ -4,6 +4,7 @@ import { chromium } from 'playwright';
 import { config } from './config.js';
 import { fetchUrl, mapLimit } from './http.js';
 import { getSitemapUrls } from './sitemap.js';
+import { makeRehost } from './links.js';
 import { makeProblem } from './problem.js';
 
 const PROBE_PATH = '/monitor-404-probe';
@@ -37,7 +38,8 @@ export async function runTier2({ base = config.PROD, pages, expect404, shotDir =
     const i = String(auth).indexOf(':');
     httpCredentials = { username: i < 0 ? String(auth) : auth.slice(0, i), password: i < 0 ? '' : auth.slice(i + 1), origin: new URL(base).origin };
   }
-  const baseHost = new URL(base).hostname;
+  const baseHost = new URL(base).hostname; // hostname, not host: ports never matter for "is this our site"
+  const rehost = makeRehost(base, rehostFrom);
   const ownHost = (h) => h === baseHost || h === 'elvo.io' || h.endsWith('.elvo.io');
   const homeUrl = `${base}/`;
 
@@ -72,9 +74,20 @@ export async function runTier2({ base = config.PROD, pages, expect404, shotDir =
     // Fresh context with analytics and every other foreign host blocked.
     const open = async (vp, { locale = 'en-US' } = {}) => {
       const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, userAgent: config.UA, locale, ...(httpCredentials ? { httpCredentials } : {}) });
-      await ctx.route('**/*', (route) => {
+      await ctx.route('**/*', async (route) => {
+        const url = route.request().url();
+        // A request for one of the rehostFrom origins (an absolute elvo.io or staging link in the build) is
+        // answered by the copy under test, so the browser never tests another host by mistake.
+        const moved = rehost(url);
+        if (moved !== url) {
+          try {
+            return await route.fulfill({ response: await route.fetch({ url: moved }) });
+          } catch {
+            return route.abort().catch(() => {});
+          }
+        }
         let host = '';
-        try { const u = new URL(route.request().url()); host = /^https?:$/.test(u.protocol) ? u.hostname : baseHost; } catch { host = baseHost; }
+        try { const u = new URL(url); host = /^https?:$/.test(u.protocol) ? u.hostname : baseHost; } catch { host = baseHost; }
         return ownHost(host) ? route.continue() : route.abort();
       });
       const pg = await ctx.newPage();

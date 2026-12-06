@@ -258,8 +258,10 @@ export function renderMonitorFailure(error, job, runUrl, now = new Date()) {
 // - outcome: 'fixed' | 'failed' | 'not_fixable' | 'copy_proposal'; problems: the group that was worked on.
 // - summary: plain Romanian from the agent (what changed, why it cannot be fixed, or the copy proposal). Shown on top.
 // - cause: technical reason (diff guard, build output). Shown only below the Claude line, like patch.
-// - recheck: { newProblems, stillThere, blocked? } from the staging re-check (compareRecheck in elvo-website).
+// - recheck: { newProblems, stillThere, blocked?, stagingBlocked? } from the re-check (compareRecheck in elvo-website):
+//   the full check of the local copy of the fixed build plus the smoke check of real staging.
 //   Its presence (or stagingDeployed: true) means the branch reached staging, so staging was put back.
+// - A blocked staging smoke check: cause 'staging blocked' (or recheck.stagingBlocked: true); outcome failed.
 const OUTCOMES = ['fixed', 'failed', 'not_fixable', 'copy_proposal'];
 const PATCH_MAX = 20000;
 const NEXT_SESSION = 'Ce urmează: Mă uit eu la ea în prima sesiune în care lucrăm pe site.';
@@ -313,22 +315,24 @@ export function renderFixReport(result) {
     L.push('Am găsit o problemă și am reparat-o pe site-ul de test.', '');
     L.push(...whatBroke('Ce nu mergea', false));
     L.push(`Ce am schimbat: ${summary || 'o modificare mică în codul site-ului.'}`);
-    L.push('Am verificat apoi tot site-ul de test: totul merge, inclusiv ce nu am atins.');
+    L.push('Am verificat apoi tot site-ul, cu reparația inclusă: totul merge, inclusiv ce nu am atins.');
     L.push('Pe site-ul live nu se schimbă nimic fără acordul tău. Scrie-mi „da” și o pun pe live, sau „nu” și o șterg.');
   } else if (r.outcome === 'failed') {
     subject = `elvo.io: nu am reușit să repar automat: ${name}`;
     L.push('Am încercat să repar o problemă pe site-ul de test, dar nu a mers.', '');
     L.push(...whatBroke('Ce nu merge', true));
+    const stagingBlocked = /staging blocked/i.test(String(r.cause || '')) || !!(recheck && recheck.stagingBlocked);
     const why = [];
-    if (stillThere.length) why.push('După reparație, problema era tot acolo pe site-ul de test.');
+    if (stillThere.length) why.push('După reparație, problema era tot acolo.');
     if (newProblems.length) {
       const more = newProblems.length > 1 ? ` și încă ${count(newProblems.length - 1, 'problemă', 'probleme')}` : '';
-      why.push(`Reparația a stricat altceva pe site-ul de test: ${s(phrase(newProblems[0]))}${more}.`);
+      why.push(`Reparația ar fi stricat altceva pe site: ${s(phrase(newProblems[0]))}${more}.`);
     }
+    if (!why.length && stagingBlocked) why.push('Reparația a trecut verificarea completă, dar site-ul de test a blocat verificarea de după publicare, așa că nu pot confirma că a ajuns acolo.');
     if (!why.length && recheck) why.push('Verificarea de după reparație nu s-a putut face până la capăt, așa că nu pot spune că e reparată.');
     if (!why.length) why.push('Reparația nu a trecut de verificările automate.');
     L.push(`Ce s-a întâmplat: ${why.join(' ')}`);
-    if (recheck || r.stagingDeployed === true) L.push('Site-ul de test a revenit la versiunea de dinainte. Site-ul live nu a fost atins.');
+    if (recheck || stagingBlocked || r.stagingDeployed === true) L.push('Site-ul de test a revenit la versiunea de dinainte. Site-ul live nu a fost atins.');
     else L.push('Nu am pus nimic pe site-ul de test, iar site-ul live nu a fost atins.');
     L.push(NEXT_SESSION);
   } else if (r.outcome === 'not_fixable') {

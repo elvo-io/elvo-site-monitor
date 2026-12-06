@@ -100,6 +100,23 @@ async function runReportFix({ file, dryRun, send, log, now, runUrl }) {
   return 0;
 }
 
+// "/about, https://elvo.io/blog/x?y=1" -> ['/', '/about', '/blog/x?y=1']. null when an entry is neither a path
+// starting with "/" nor an http(s) URL.
+function parsePaths(arg) {
+  const out = ['/'];
+  for (const raw of arg.split(',').map((x) => x.trim()).filter(Boolean)) {
+    let p = null;
+    if (/^https?:\/\//i.test(raw)) {
+      try { const u = new URL(raw); p = u.pathname + u.search; } catch { p = null; }
+    } else if (raw.startsWith('/') && !raw.startsWith('//')) {
+      p = raw;
+    }
+    if (!p) return null;
+    if (!out.includes(p)) out.push(p);
+  }
+  return out;
+}
+
 // The value after a flag such as --json-out <file>: undefined when the flag is absent, null when it has no value.
 function flagValue(flags, name) {
   const i = flags.indexOf(name);
@@ -110,13 +127,17 @@ function flagValue(flags, name) {
 
 // --json-out writes the CONFIRMED problems with full detail for the private repair workflow. Screenshot bytes
 // are left out (they are on disk in .shots/<id>.png). `blocked` says the run could not check the site.
-function writeJson(file, { job, target, base, checkedAt, problems }) {
+// `incomplete` says a --paths smoke run hit its request cap (it is also blocked, so it never reads as clean).
+function writeJson(file, { job, target, base, checkedAt, paths, problems }) {
+  const blocked = problems.filter((p) => p.check === 'monitor_blocked');
   const payload = {
     job,
     target,
     base,
     checkedAt,
-    blocked: problems.some((p) => p.check === 'monitor_blocked'),
+    ...(paths ? { paths } : {}),
+    blocked: blocked.length > 0,
+    incomplete: blocked.some((p) => String(p.actual || '').startsWith('incomplete:')),
     problems: problems.map(({ screenshot, ...rest }) => rest),
   };
   writeFileSync(file, `${JSON.stringify(payload, null, 2)}\n`);
@@ -149,15 +170,48 @@ export async function main(argv, deps = {}) {
 
   const jsonOut = flagValue(flags, '--json-out');
   const targetName = flagValue(flags, '--target');
-  if (jsonOut === null || targetName === null) {
+  const baseUrl = flagValue(flags, '--base-url');
+  const pathsArg = flagValue(flags, '--paths');
+  if (jsonOut === null || targetName === null || baseUrl === null || pathsArg === null) {
     log(`${job}: lipseste valoarea unui parametru`);
     return 2;
   }
+  if (baseUrl !== undefined && targetName !== undefined) {
+    log(`${job}: --base-url si --target nu merg impreuna`);
+    return 2;
+  }
+  if ((baseUrl !== undefined || pathsArg !== undefined) && job !== 'tier1' && (job !== 'tier2' || pathsArg !== undefined)) {
+    log(`${job}: --base-url merge doar cu tier1 si tier2, --paths doar cu tier1`);
+    return 2;
+  }
+  // --paths: smoke check of '/' plus these pages (paths or full URLs), with one hard request cap for the
+  // whole run, shared by the first pass and the confirmation.
+  let paths;
+  if (pathsArg !== undefined) {
+    paths = parsePaths(pathsArg);
+    if (!paths) {
+      log(`${job}: --paths are o valoare gresita`);
+      return 2;
+    }
+  }
   // --target staging: the same checks against staging.elvo.io behind Basic Auth, without the prod-only ones.
+  // --base-url: the same, against any http(s) base (the local copy of a fixed build); Basic Auth only when the
+  // host is staging and STAGING_BASIC_AUTH is set. Links and sitemap entries on elvo.io or staging are rehosted.
   // The credentials only go to the requests; they are never logged or written to the JSON file.
   let target = {};
   let targetLabel = 'production';
-  if (targetName !== undefined && targetName !== 'production') {
+  if (baseUrl !== undefined) {
+    let u;
+    try { u = new URL(baseUrl); } catch { u = null; }
+    if (!u || !/^https?:$/.test(u.protocol)) {
+      log(`${job}: --base-url are o valoare gresita`);
+      return 2;
+    }
+    const base = (u.origin + u.pathname).replace(/\/+$/, '');
+    const auth = u.host === new URL(config.STAGING).host && env.STAGING_BASIC_AUTH ? env.STAGING_BASIC_AUTH : undefined;
+    target = { base, ...(auth ? { auth } : {}), skip: config.STAGING_SKIP, rehostFrom: [config.PROD, config.STAGING] };
+    targetLabel = 'base-url';
+  } else if (targetName !== undefined && targetName !== 'production') {
     if (targetName !== 'staging') {
       log(`${job}: tinta necunoscuta`);
       return 2;
@@ -173,6 +227,7 @@ export async function main(argv, deps = {}) {
     target = { base: config.STAGING, auth: env.STAGING_BASIC_AUTH, skip: config.STAGING_SKIP, rehostFrom: config.PROD };
     targetLabel = 'staging';
   }
+  if (paths) target = { ...target, paths, budget: { left: config.SMOKE_MAX_REQUESTS, cap: config.SMOKE_MAX_REQUESTS } };
   const skipped = new Set(target.skip || []);
   const keep = (ps) => ps.filter((p) => !skipped.has(p.check));
   // A stale file from an earlier run must never pass for this run's result.
@@ -203,7 +258,7 @@ export async function main(argv, deps = {}) {
       return out;
     };
     const confirmed = await confirm(found, recheck, retryDelayMs);
-    if (jsonOut) writeJson(jsonOut, { job, target: targetLabel, base: target.base || config.PROD, checkedAt, problems: confirmed });
+    if (jsonOut) writeJson(jsonOut, { job, target: targetLabel, base: target.base || config.PROD, checkedAt, paths, problems: confirmed });
 
     if (dryRun) {
       // With --json-out the detail is in the file only; stdout keeps the public line.

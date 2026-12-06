@@ -272,7 +272,7 @@ test('report-fix fixed subject and body', () => {
     'Am găsit o problemă și am reparat-o pe site-ul de test.',
     'Ce nu mergea: Un link de pe site duce la o pagină de eroare.',
     'Ce am schimbat: Am scos linkul către articolul care nu mai există de pe pagina Despre noi.',
-    'Am verificat apoi tot site-ul de test: totul merge, inclusiv ce nu am atins.',
+    'Am verificat apoi tot site-ul, cu reparația inclusă: totul merge, inclusiv ce nu am atins.',
     'Pe site-ul live nu se schimbă nimic fără acordul tău. Scrie-mi „da” și o pun pe live, sau „nu” și o șterg.',
   ]);
   assert.ok(r.text.includes('inclusiv ce nu am atins'));
@@ -368,4 +368,17 @@ test('fix report for one cause on many pages names how many places', () => {
 test('fixed without a summary still reads as a sentence', () => {
   const r = fixed({ summary: '' });
   assert.ok(top(r.text).includes('Ce am schimbat: o modificare mică în codul site-ului.'));
+});
+
+test('report-fix failed because staging blocked the final check reads sensibly', () => {
+  const r = renderFixReport({
+    outcome: 'failed', problems: [linkProblem()], branch: 'monitor-fix/20261206-abc', runUrl: FIXRUN, cause: 'staging blocked',
+    recheck: { newProblems: [], stillThere: [], blocked: true },
+  });
+  const t = top(r.text);
+  assert.ok(t.includes('Ce s-a întâmplat: Reparația a trecut verificarea completă, dar site-ul de test a blocat verificarea de după publicare, așa că nu pot confirma că a ajuns acolo.'), t);
+  assert.ok(t.includes('Site-ul de test a revenit la versiunea de dinainte. Site-ul live nu a fost atins.'));
+  assert.ok(!t.includes('staging'));
+  assert.ok(tail(r.text).includes('cause: staging blocked'));
+  assert.ok(!DASH.test(r.text) && !CEDILLA.test(r.text));
 });

@@ -289,3 +289,51 @@ test('report-fix --dry-run logs only the subject; a missing or broken result sen
   assert.ok(s.mails.every((m) => m.subject === 'elvo.io: monitorul are o problemă (site-ul poate fi în regulă)'));
   assert.ok(!s.logs.join('\n').includes('http'));
 });
+
+test('base-url: any http(s) base, staging skip list, rehost from elvo.io and staging, no auth for a local copy', async () => {
+  const seen = [];
+  const s = setup({ runner: async (opts) => { seen.push(opts); return []; }, extra: { env: { STAGING_BASIC_AUTH: 'u:secretpw' } } });
+  const out = join(s.dir, 'out.json');
+  assert.equal(await main(['tier1', '--base-url', 'http://localhost:8080/', '--force', '--no-state', '--dry-run', '--json-out', out], s.deps), 0);
+  assert.equal(seen[0].base, 'http://localhost:8080');
+  assert.equal(seen[0].auth, undefined);
+  assert.deepEqual(seen[0].skip, config.STAGING_SKIP);
+  assert.deepEqual(seen[0].rehostFrom, [config.PROD, config.STAGING]);
+  const j = JSON.parse(readFileSync(out, 'utf8'));
+  assert.equal(j.target, 'base-url');
+  assert.equal(j.base, 'http://localhost:8080');
+});
+
+test('base-url on the staging host uses STAGING_BASIC_AUTH; bad urls and mixing with --target are refused', async () => {
+  const seen = [];
+  const s = setup({ runner: async (opts) => { seen.push(opts); return []; }, extra: { env: { STAGING_BASIC_AUTH: 'u:p' } } });
+  assert.equal(await main(['tier2', '--base-url', 'https://staging.elvo.io', '--force', '--dry-run'], { ...s.deps, runners: { tier2: s.deps.runners.tier1 } }), 0);
+  assert.equal(seen[0].auth, 'u:p');
+  for (const bad of ['ftp://x', 'not a url', 'file:///c:/x']) assert.equal(await main(['tier1', '--base-url', bad, '--force'], s.deps), 2, bad);
+  assert.equal(await main(['tier1', '--base-url', 'http://localhost:8080', '--target', 'staging', '--force'], s.deps), 2);
+  assert.equal(await main(['tier3', '--base-url', 'http://localhost:8080', '--force'], { ...s.deps, runners: { tier3: async () => [] } }), 2);
+  assert.equal(seen.length, 1);
+});
+
+test('paths: tier1 gets the normalised paths and one shared 25-request budget for the whole run', async () => {
+  const seen = [];
+  let n = 0;
+  const s = setup({ runner: async (opts) => { seen.push(opts); return n++ === 0 ? [real('page', 'https://staging.elvo.io/about')] : []; }, extra: { env: { STAGING_BASIC_AUTH: 'u:p' } } });
+  assert.equal(await main(['tier1', '--target', 'staging', '--paths', '/about, https://elvo.io/blog/x?y=1,/about', '--force', '--no-state', '--dry-run'], s.deps), 0);
+  assert.deepEqual(seen[0].paths, ['/', '/about', '/blog/x?y=1']);
+  assert.equal(seen.length, 2); // first pass + confirmation
+  assert.equal(seen[0].budget, seen[1].budget);
+  assert.equal(seen[0].budget.left, 25);
+  assert.equal(await main(['tier2', '--paths', '/about', '--force'], { ...s.deps, runners: { tier2: async () => [] } }), 2);
+  assert.equal(await main(['tier1', '--paths', 'about', '--force'], s.deps), 2);
+});
+
+test('paths: a capped run is reported as blocked in the JSON, never as clean', async () => {
+  const s = setup({ runner: async () => [real('monitor_blocked', 'https://staging.elvo.io', { actual: 'incomplete: request cap of 25 reached' })], extra: { env: { STAGING_BASIC_AUTH: 'u:p' } } });
+  const out = join(s.dir, 'out.json');
+  await main(['tier1', '--target', 'staging', '--paths', '/about', '--force', '--no-state', '--dry-run', '--json-out', out], s.deps);
+  const j = JSON.parse(readFileSync(out, 'utf8'));
+  assert.equal(j.blocked, true);
+  assert.equal(j.incomplete, true);
+  assert.deepEqual(j.paths, ['/', '/about']);
+});

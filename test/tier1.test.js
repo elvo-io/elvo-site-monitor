@@ -270,3 +270,35 @@ test('only: skipped checks are never re-run or reported', async () => {
   const old = makeProblem({ check: 'security_header', url: `${s.base}/`, expected: 'x', actual: 'y', job: 'tier1' });
   assert.deepEqual(await runTier1({ base: s.base, only: [old], skip: config.STAGING_SKIP }), []);
 });
+
+test('paths mode: only home plus the given pages, nothing site-wide', async () => {
+  const s = await startSite({ routes: { '/about': { type: 'text/html', body: html('<a href="/pricing">p</a>', '<script src="/missing.js"></script>') } } });
+  const out = await runTier1({ base: s.base, paths: ['/about', '/gone'], skip: config.STAGING_SKIP });
+  assert.deepEqual(out.map((p) => `${p.check} ${p.url}`), [`page ${s.base}/gone`]);
+  assert.deepEqual([...s.hits.keys()].sort(), ['/', '/about', '/gone']);
+});
+
+test('paths mode: the request cap is hard and a capped run is never clean', async () => {
+  const s = await startSite();
+  const many = Array.from({ length: 30 }, (_, i) => `/p${i}`);
+  const budget = { left: 25 };
+  const out = await runTier1({ base: s.base, paths: many, budget });
+  const total = [...s.hits.values()].reduce((a, b) => a + b, 0);
+  assert.ok(total <= 25, `made ${total} requests`);
+  assert.deepEqual(out.map((p) => p.check), ['monitor_blocked']);
+  assert.match(out[0].actual, /^incomplete: /);
+  // A shared budget that is already spent makes no request at all and still is not clean.
+  const again = await runTier1({ base: s.base, paths: ['/about'], budget });
+  assert.equal([...s.hits.values()].reduce((a, b) => a + b, 0), total);
+  assert.deepEqual(again.map((p) => p.check), ['monitor_blocked']);
+});
+
+test('paths mode: redirects count against the cap', async () => {
+  const routes = {};
+  for (let i = 0; i < 6; i++) routes[`/r${i}`] = { status: 301, headers: { location: `/r${i + 1}` } };
+  routes['/r6'] = { type: 'text/html', body: html('end') };
+  const s = await startSite({ routes });
+  const out = await runTier1({ base: s.base, paths: ['/r0'], budget: { left: 4 } });
+  assert.ok([...s.hits.values()].reduce((a, b) => a + b, 0) <= 4);
+  assert.deepEqual(out.map((p) => p.check), ['monitor_blocked']);
+});

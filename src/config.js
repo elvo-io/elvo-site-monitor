@@ -32,5 +32,7 @@ export const config = {
   // Checks that only make sense on production; skipped with --target staging. Staging has no HSTS,
   // no own certificate or subdomains, a contact endpoint behind Basic Auth, no paid chatbot call, and
   // the language redirect is not part of the site build.
+  // Hard request cap for a smoke check of real staging (--paths): its CDN answers 429 after about 30.
+  SMOKE_MAX_REQUESTS: 25,
   STAGING_SKIP: ['tls', 'subdomain', 'security_header', 'contact_api', 'chatbot', 'lang_redirect'],
 };

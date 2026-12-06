@@ -58,3 +58,13 @@ test('rehostFrom rewrites production URLs in the index and the child sitemaps to
   assert.deepEqual(asked, [`${staging}/sitemap-index.xml`, `${staging}/sitemap-0.xml`]);
   assert.deepEqual(urls, [`${staging}/`, `${staging}/ro`, `${staging}/about`, 'https://other.example/x']);
 });
+
+test('rehostFrom accepts several origins and a plain-http base with a port', async () => {
+  const local = 'http://localhost:8080';
+  const body = {
+    [`${local}/sitemap-index.xml`]: urlset(['https://elvo.io/a', 'https://staging.elvo.io/b?x=1', 'https://my.elvo.io/c']),
+  };
+  const fetchFn = async (u) => (body[u] ? { status: 200, body: body[u] } : { status: 404, body: '' });
+  const urls = await getSitemapUrls(local, { fetch: fetchFn, rehostFrom: ['https://elvo.io', 'https://staging.elvo.io'] });
+  assert.deepEqual(urls, [`${local}/a`, `${local}/b?x=1`, 'https://my.elvo.io/c']);
+});

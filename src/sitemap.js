@@ -1,4 +1,5 @@
 import { fetchUrl } from './http.js';
+import { makeRehost } from './links.js';
 
 const decode = (s) => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'");
 const locsRaw = (xml) => [...xml.matchAll(/<loc>\s*([^<]*?)\s*<\/loc>/g)].map((m) => decode(m[1]));
@@ -10,20 +11,11 @@ async function getXml(url, fetchFn) {
   return res.body;
 }
 
-// rehostFrom: an origin (e.g. production) whose URLs are rewritten to `base`, so a staging check never
-// wanders off to production if the staging build ever lists production URLs.
+// rehostFrom: one origin or a list (e.g. production and staging) whose URLs are rewritten to `base`, so a
+// check of staging or of a local copy never wanders off to another host listed in the build's sitemap.
 export async function getSitemapUrls(base, { fetch: fetchFn = fetchUrl, rehostFrom } = {}) {
   base = base.replace(/\/+$/, '');
-  const from = rehostFrom ? new URL(rehostFrom).origin : null;
-  const rehost = (u) => {
-    if (!from) return u;
-    try {
-      const x = new URL(u);
-      return x.origin === from ? base + x.pathname + x.search : u;
-    } catch {
-      return u;
-    }
-  };
+  const rehost = makeRehost(base, rehostFrom);
   const locs = (xml) => locsRaw(xml).map(rehost);
   const indexXml = await getXml(`${base}/sitemap-index.xml`, fetchFn);
   let urls;

@@ -11,8 +11,13 @@ const describe = (r) => (r.status ? String(r.status) : r.error || 'no response')
 const is2xx = (r) => r.status >= 200 && r.status < 300;
 
 // auth ('user:pass') is sent only to the base origin (staging Basic Auth). skip lists checks that are never
-// run or reported (prod-only checks on staging). rehostFrom rewrites sitemap URLs of that origin to base.
-export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, tlsFn = tlsDaysLeft, stats, auth, skip, rehostFrom } = {}) {
+// run or reported (prod-only checks on staging). rehostFrom (one origin or a list) is treated as this site:
+// sitemap URLs and links on those origins are rewritten to base, so staging or a local copy
+// (http://localhost:8080) is checked on itself.
+// paths: smoke mode. Only '/' plus these page paths are fetched (one by one), nothing site-wide, within a hard
+// request cap. budget ({ left, cap }) may be shared across calls (first pass and confirmation). A run that hits
+// the cap returns one monitor_blocked problem whose actual starts with "incomplete:", never a clean result.
+export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, tlsFn = tlsDaysLeft, stats, auth, skip, rehostFrom, paths, budget } = {}) {
   base = base.replace(/\/+$/, '');
   const origin = new URL(base).origin;
   const skipped = new Set(skip || []);
@@ -20,17 +25,35 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
   const isProd = base === config.PROD;
   if (tlsHost === undefined && isProd) tlsHost = new URL(base).hostname;
   if (subdomains === undefined) subdomains = isProd ? ['https://my.elvo.io/auth/login', 'https://manual.elvo.io/'] : [];
+  if (paths && !budget) budget = { left: config.SMOKE_MAX_REQUESTS, cap: config.SMOKE_MAX_REQUESTS };
+  const concurrency = budget ? 1 : config.CONCURRENCY; // one at a time, so the cap holds exactly
 
   let blocked = false;
   let blockedCount = 0;
   let firstBlocked = null;
   let rawCount = 0;
+  let incomplete = 0; // requests not made because the cap was reached
   const cache = new Map();
-  const raw = async (url, opts) => {
-    rawCount++;
+  const raw = async (url, opts = {}) => {
     let own = false;
     try { own = new URL(url).origin === origin; } catch { /* not a URL: fetchUrl reports it */ }
-    const r = await fetchUrl(url, auth && own ? { auth, ...opts } : opts);
+    let req = auth && own ? { auth, ...opts } : opts;
+    let maxRedirects = opts.maxRedirects ?? 5;
+    if (budget) {
+      if (budget.left <= 0) {
+        incomplete++;
+        return { url, finalUrl: url, status: 0, headers: {}, body: '', redirects: 0, blocked: false, error: 'request cap reached' };
+      }
+      budget.left--;
+      maxRedirects = Math.min(maxRedirects, budget.left); // every redirect is one more request
+      req = { ...req, maxRedirects };
+    }
+    rawCount++;
+    const r = await fetchUrl(url, req);
+    if (budget) {
+      budget.left -= r.redirects;
+      if (r.error === 'too_many_redirects' && maxRedirects < (opts.maxRedirects ?? 5)) incomplete++;
+    }
     if (r.blocked) {
       blocked = true;
       blockedCount++;
@@ -132,6 +155,8 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
     if (stats) stats.fetched = rawCount;
     // `actual` goes to the email only; publicLine() never prints it.
     if (blocked) return [P('monitor_blocked', base, 'normal responses', blockedCount ? `${blockedCount} cereri blocate; prima: ${firstBlocked}` : 'requests were challenged or rate limited')];
+    // A capped smoke run checked only part of what it was asked to: never report it as clean.
+    if (incomplete) return [P('monitor_blocked', base, `all pages checked within ${budget.cap || config.SMOKE_MAX_REQUESTS} requests`, `incomplete: request cap of ${budget.cap || config.SMOKE_MAX_REQUESTS} reached; ${incomplete} requests not made`)];
     const seen = new Set();
     return problems.filter((p) => p && on(p.check) && !seen.has(p.id) && seen.add(p.id));
   };
@@ -150,9 +175,9 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
       contact_api: (p) => (p.url.endsWith('/contact-token.php') ? checkToken() : checkContact()),
       subdomain: (p) => checkSubdomain(p.url),
       sitemap: async () => (await checkSitemap()).problem,
-      monitor_blocked: async () => { await get(`${base}/`); await get(sitemapUrl); return null; },
+      monitor_blocked: async () => { await get(`${base}/`); if (!paths) await get(sitemapUrl); return null; },
     };
-    const out = await mapLimit(only, config.CONCURRENCY, async (orig) => {
+    const out = await mapLimit(only, concurrency, async (orig) => {
       if (!on(orig.check)) return null;
       const fn = run[orig.check];
       if (!fn) return orig; // unknown check: keep it, never silently resolve
@@ -161,6 +186,12 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
       return p;
     });
     return finish(out);
+  }
+
+  // ---- smoke run: '/' plus the given pages, nothing else ----
+  if (paths) {
+    const pages = [...new Set(['/', ...paths].map((p) => base + p))];
+    return finish(await mapLimit(pages, concurrency, checkPage));
   }
 
   // ---- full run ----
@@ -186,7 +217,7 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
     for (const page of pages) {
       const r = await get(page);
       if (!r.status || !is2xx(r) || !(/html/i.test(r.headers['content-type'] || '') || r.body.trimStart().startsWith('<'))) continue;
-      const ex = extractLinks(r.body, r.finalUrl);
+      const ex = extractLinks(r.body, r.finalUrl, { aliases: rehostFrom });
       ex.internal.forEach((u) => note(links, u, page));
       ex.assets.forEach((u) => note(assets, u, page));
       for (const a of ex.anchors) {
