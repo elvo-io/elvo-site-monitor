@@ -6,8 +6,8 @@ on:
   push:
     branches: [main]
     paths:
-      - 'src/**'
-      - '.github/workflows/**'
+      - 'src/tier3.js'
+      - '.github/workflows/tier3.yml'
   workflow_dispatch:
 
 concurrency:

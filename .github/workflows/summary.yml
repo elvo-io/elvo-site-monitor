@@ -3,11 +3,6 @@ name: summary
 on:
   schedule:
     - cron: '0 6,7 * * 0'
-  push:
-    branches: [main]
-    paths:
-      - 'src/**'
-      - '.github/workflows/**'
   workflow_dispatch:
 
 concurrency:

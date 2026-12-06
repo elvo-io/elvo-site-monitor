@@ -63,6 +63,8 @@ async function runSummary({ force, dryRun, deps, now, log, send, runUrl }) {
   }
 }
 
+// NOTE: --dry-run skips email and state only. For tier3 it still makes the real staging form POST
+// (a [TEST monitor] lead), on purpose: that POST is the test.
 // Public output rule: outside --dry-run, only publicLine() and fixed strings are logged.
 export async function main(argv, deps = {}) {
   const [job, ...flags] = argv;

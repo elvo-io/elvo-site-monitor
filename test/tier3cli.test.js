@@ -90,3 +90,31 @@ test('summary: not due without --force; send failure exits 1', async () => {
   f.deps.sendMail = async () => { throw new Error('smtp down'); };
   assert.equal(await main(['summary'], f.deps), 1);
 });
+
+const openEntry = (check, url, job) => ({ ...T(check, url), job, since: '2026-12-01T00:00:00Z' });
+
+for (const job of ['tier3', 'tier1']) {
+  test(`${job}: a blocked run alerts the block but keeps the open problems and resolves nothing`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cliblk-'));
+    const mails = [];
+    const statePath = join(dir, 'state.json');
+    const old = openEntry('external_link', 'https://dead.example/', job);
+    saveState({ open: { [old.id]: old }, history: [], resolved: [], unverified: [] }, statePath);
+    const blocked = makeProblem({ check: 'monitor_blocked', url: 'https://elvo.io', expected: 'e', actual: 'a', job });
+    const deps = {
+      runners: { [job]: async () => [blocked] },
+      sendMail: async (m) => { mails.push(m); },
+      now: () => (job === 'tier3' ? MON_DUE : new Date('2026-12-07T05:10:00Z')),
+      statePath, retryDelayMs: 0, log: () => {}, runUrl: undefined,
+    };
+    assert.equal(await main([job], deps), 0);
+    assert.equal(mails.length, 1);
+    assert.ok(!/Rezolvat/.test(mails[0].subject));
+    const st = JSON.parse(readFileSync(statePath, 'utf8'));
+    assert.ok(st.open[old.id], 'old problem still open');
+    assert.equal(st.open[old.id].since, '2026-12-01T00:00:00Z');
+    assert.ok(st.open[blocked.id]);
+    assert.deepEqual(st.resolved, []);
+    assert.equal(st.history.length, 1);
+  });
+}

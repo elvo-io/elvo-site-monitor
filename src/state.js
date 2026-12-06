@@ -58,9 +58,11 @@ export function diffState(state, job, problems, now) {
     }
   }
 
+  // A blocked run checked nothing, so it must not resolve anything: the job's open problems stay as they were.
+  const blockedRun = problems.some((p) => p.check === 'monitor_blocked');
   const resolved = [];
   for (const [id, entry] of Object.entries(state.open)) {
-    if (entry.job === job && !seen.has(id)) {
+    if (!blockedRun && entry.job === job && !seen.has(id)) {
       resolved.push(entry);
       delete open[id];
     }

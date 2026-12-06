@@ -207,9 +207,29 @@ test('staging token failure is a staging_form problem and no POST is made', asyn
   assert.equal(st.posts.length, 0);
 });
 
-test('missing credentials throw', async () => {
-  const base = await emptySite();
-  await assert.rejects(() => runTier3({ base, staging: 'http://127.0.0.1:1', ...fast }), /STAGING_BASIC_AUTH/);
+test('missing credentials give a check-severity staging_form problem and keep the link results', async () => {
+  const ext = await startExternal({});
+  const site = await startSite({ blog: { '/blog/a': [`${ext.base}/dead`] } });
+  const out = await runTier3({ base: site, staging: 'http://127.0.0.1:1', ...fast });
+  assert.deepEqual(checks(out), ['external_link', 'staging_form']);
+  const f = out.find((p) => p.check === 'staging_form');
+  assert.equal(f.severity, 'check');
+  assert.match(f.actual, /STAGING_BASIC_AUTH missing/);
+});
+
+test('at most 2 concurrent requests per external host', async () => {
+  let running = 0;
+  let peak = 0;
+  const base = await serve((req, res) => {
+    running++;
+    peak = Math.max(peak, running);
+    setTimeout(() => { running--; res.writeHead(200); res.end(); }, 40);
+  });
+  const links = Array.from({ length: 8 }, (_, i) => `${base}/l${i}`);
+  const site = await startSite({ blog: { '/blog/a': links } });
+  const out = await runTier3({ base: site, staging: null, ...fast });
+  assert.deepEqual(out, []);
+  assert.equal(peak, 2);
 });
 
 test('recheck: a 422 is never POSTed again, a 5xx is', async () => {

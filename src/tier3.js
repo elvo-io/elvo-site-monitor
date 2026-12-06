@@ -5,6 +5,7 @@ import { getSitemapUrls } from './sitemap.js';
 import { makeProblem } from './problem.js';
 
 const EXTERNAL_CONCURRENCY = 8; // many different hosts; the 4-request limit is for elvo.io
+const PER_HOST_LIMIT = 2; // at most 2 requests at once to one external host
 const FORM_DELAY_MS = 4000; // the server rejects a token younger than 3 s
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const describe = (r) => (r.status ? String(r.status) : r.error || 'no response');
@@ -46,8 +47,25 @@ export async function runTier3({
   const P = (check, url, expected, actual, extra = {}) => makeProblem({ check, url, expected, actual, job: 'tier3', ...extra });
   const blockedProblem = () => [P('monitor_blocked', base, 'normal responses', 'requests were challenged or rate limited')];
 
+  // per-host gate: a queue of waiters per hostname, at most PER_HOST_LIMIT running
+  const hostState = new Map();
+  const withHost = async (url, fn) => {
+    let host = url;
+    try { host = new URL(url).host; } catch { /* keep raw url */ }
+    const h = hostState.get(host) || { running: 0, waiting: [] };
+    hostState.set(host, h);
+    if (h.running >= PER_HOST_LIMIT) await new Promise((resolve) => h.waiting.push(resolve));
+    else h.running++;
+    try {
+      return await fn();
+    } finally {
+      const next = h.waiting.shift();
+      if (next) next(); else h.running--;
+    }
+  };
+
   const checkExternal = async (url, foundOn) => {
-    const r = await probeExternal(url, fetchFn);
+    const r = await withHost(url, () => probeExternal(url, fetchFn));
     const verdict = classify(r);
     if (verdict === 'ok') return null;
     const extra = foundOn && foundOn.length ? { foundOn } : {};
@@ -56,9 +74,9 @@ export async function runTier3({
   };
 
   const checkForm = async () => {
-    if (!stagingAuth) throw new Error('Lipseste STAGING_BASIC_AUTH');
     const root = staging.replace(/\/+$/, '');
     const url = `${root}/api/contact.php`;
+    if (!stagingAuth) return P('staging_form', url, 'STAGING_BASIC_AUTH set', 'STAGING_BASIC_AUTH missing, form not checked', { severity: 'check' });
     const fail = (actual) => P('staging_form', url, '200 {"ok":true}', actual);
     const tok = await fetchFn(`${root}/api/contact-token.php`, { auth: stagingAuth, timeoutMs: 20000 });
     let token;
