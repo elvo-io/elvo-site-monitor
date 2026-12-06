@@ -16,11 +16,11 @@ function defaultRunUrl() {
 
 // Tier 2 = browser checks + one production chatbot question. On a re-check the whole tier re-runs
 // (confirm() filters by id), except that the paid chatbot call is repeated only when it is what failed.
-export async function runTier2Job({ only } = {}) {
+export async function runTier2Job({ only } = {}, { runTier2: browserTier = runTier2, checkChatbot: chat = checkChatbot } = {}) {
   const redoBrowser = !only || only.some((p) => p.check !== 'chatbot');
   const redoChat = !only || only.some((p) => p.check === 'chatbot' || p.check === 'monitor_blocked');
-  const browser = redoBrowser ? await runTier2() : [];
-  const all = browser.some((p) => p.check === 'monitor_blocked') ? browser : [...browser, ...(redoChat ? await checkChatbot(config.PROD) : [])];
+  const browser = redoBrowser ? await browserTier() : [];
+  const all = browser.some((p) => p.check === 'monitor_blocked') ? browser : [...browser, ...(redoChat ? await chat(config.PROD) : [])];
   const blocked = all.find((p) => p.check === 'monitor_blocked');
   return blocked ? [blocked] : all;
 }
