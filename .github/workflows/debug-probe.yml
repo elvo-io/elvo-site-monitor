@@ -1,6 +1,6 @@
 name: debug-probe
-# Temporary: status distribution a GitHub runner gets from elvo.io at the monitor's request rate
-# (counts and status codes only, no URLs). Removed right after.
+# Temporary: which single tier 1 probes a GitHub runner gets blocked on (index + status only,
+# no URLs printed). Removed right after.
 on:
   push:
     branches: [main]
@@ -20,22 +20,21 @@ jobs:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       - run: |
           cat > probe.mjs <<'EOF'
-          const { fetchUrl, mapLimit } = await import('./src/http.js');
-          const { getSitemapUrls } = await import('./src/sitemap.js');
-          const urls = await getSitemapUrls('https://elvo.io', { fetch: fetchUrl });
-          console.log('sitemap urls', urls.length);
-          const t0 = Date.now();
+          const { fetchUrl } = await import('./src/http.js');
+          const { config } = await import('./src/config.js');
+          const B = 'https://elvo.io';
+          const probes = [
+            ...config.SENSITIVE_PATHS.map((p) => ['sensitive', B + p, { maxRedirects: 0 }]),
+            ...config.REQUIRED_FILES.map((p) => ['required', B + p, {}]),
+            ['contact-get', B + '/api/contact.php', {}],
+            ['contact-post', B + '/api/contact.php', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: '' }],
+            ['sub-my', 'https://my.elvo.io/auth/login', {}],
+            ['sub-manual', 'https://manual.elvo.io/', {}],
+          ];
           let i = 0;
-          const log = [];
-          await mapLimit(urls, 4, async (u) => {
-            const n = ++i;
-            const r = await fetchUrl(u);
-            log.push({ n, s: r.status, b: !!r.blocked, m: r.headers?.['cf-mitigated'] || '', ra: r.headers?.['retry-after'] || '', t: Date.now() - t0 });
-          });
-          const counts = {};
-          for (const x of log) counts[`${x.s}${x.b ? '-blocked' : ''}${x.m ? '-' + x.m : ''}`] = (counts[`${x.s}${x.b ? '-blocked' : ''}${x.m ? '-' + x.m : ''}`] || 0) + 1;
-          console.log('counts', JSON.stringify(counts), 'ms', Date.now() - t0);
-          const firstBlocked = log.filter((x) => x.b).sort((a, b) => a.n - b.n)[0];
-          console.log('first blocked', JSON.stringify(firstBlocked || null));
+          for (const [kind, url, opts] of probes) {
+            const r = await fetchUrl(url, opts);
+            console.log('probe', i++, kind, r.status, r.blocked ? 'BLOCKED' : '', r.headers?.['cf-mitigated'] || '');
+          }
           EOF
           node probe.mjs
