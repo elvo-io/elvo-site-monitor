@@ -27,7 +27,7 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
     if (r.blocked) {
       blocked = true;
       blockedCount++;
-      firstBlocked ||= `${r.status} ${url}`;
+      firstBlocked ||= `${describe(r)} ${url}`;
     }
     return r;
   };
