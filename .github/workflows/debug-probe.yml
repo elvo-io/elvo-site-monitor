@@ -1,5 +1,6 @@
 name: debug-probe
-# Temporary: shows the HTTP status a GitHub runner gets for the test path. Removed right after.
+# Temporary: shows which checks a GitHub runner finds on the first pass and on the recheck
+# (check names only, no URLs). Removed right after.
 on:
   push:
     branches: [main]
@@ -10,7 +11,23 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       - run: |
-          for p in /nu-exista-monitor-test /llms.txt; do
-            curl -s -o /dev/null -A 'ElvoSiteMonitor/1.0 (+https://elvo.io)' -w "$p %{http_code} %{size_download} cf-mitigated=%header{cf-mitigated}\n" "https://elvo.io$p"
-          done
+          cat > probe.mjs <<'EOF'
+          const { runTier1 } = await import('./src/tier1.js');
+          const tag = (ps) => ps.map((p) => `${p.check}:${String(p.url).includes('nu-exista') ? 'TEST' : 'other'}:${String(p.actual).slice(0, 40)}`).join(' | ');
+          const s1 = {};
+          const a = await runTier1({ stats: s1 });
+          console.log('first', a.length, tag(a));
+          await new Promise((r) => setTimeout(r, 120000));
+          const s2 = {};
+          const b = await runTier1({ only: a, stats: s2 });
+          console.log('recheck', b.length, tag(b));
+          EOF
+          node probe.mjs
