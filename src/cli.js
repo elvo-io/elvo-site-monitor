@@ -99,7 +99,17 @@ export async function main(argv, deps = {}) {
       unverified = found.filter((p) => p.check === 'external_unverified');
       found = found.filter((p) => p.check !== 'external_unverified');
     }
-    const confirmed = await confirm(found, (problems) => runner({ only: problems }), retryDelayMs);
+    // confirm() may ask for a full re-run (problems === null) after a blocked first pass; apply the same
+    // external_unverified rule to it so unverifiable links still never alert.
+    const recheck = async (problems) => {
+      const out = await runner({ only: problems });
+      if (job === 'tier3' && !problems && !out.some((p) => p.check === 'monitor_blocked')) {
+        unverified = out.filter((p) => p.check === 'external_unverified');
+        return out.filter((p) => p.check !== 'external_unverified');
+      }
+      return out;
+    };
+    const confirmed = await confirm(found, recheck, retryDelayMs);
 
     if (dryRun) {
       for (const p of confirmed) log(`${p.check} ${p.url}`);

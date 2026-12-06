@@ -230,3 +230,12 @@ test('anchor: a real id still matches next to data-id (lookbehind not broken)', 
   const s = await startSite({ routes: { '/about': { type: 'text/html', body: html('<a href="/#hero2">x</a>') }, '/': { type: 'text/html', body: html('<div data-id="hero2"></div><p class="a" id="hero2">') } } });
   assert.deepEqual(await runTier1({ base: s.base }), []);
 });
+
+test('monitor_blocked actual carries blocked count and the first blocked status and url', async () => {
+  const s = await startSite({ routes: { '/about': { status: 429, body: 'slow' } } });
+  const out = await runTier1({ base: s.base });
+  assert.equal(out.length, 1);
+  assert.match(out[0].actual, /^\d+ cereri blocate; prima: 429 http/);
+  assert.ok(out[0].actual.includes('/about'));
+  assert.ok(!/[\u2013\u2014]/.test(out[0].actual));
+});

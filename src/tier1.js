@@ -17,12 +17,18 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
   if (subdomains === undefined) subdomains = isProd ? ['https://my.elvo.io/auth/login', 'https://manual.elvo.io/'] : [];
 
   let blocked = false;
+  let blockedCount = 0;
+  let firstBlocked = null;
   let rawCount = 0;
   const cache = new Map();
   const raw = async (url, opts) => {
     rawCount++;
     const r = await fetchUrl(url, opts);
-    if (r.blocked) blocked = true;
+    if (r.blocked) {
+      blocked = true;
+      blockedCount++;
+      firstBlocked ||= `${r.status} ${url}`;
+    }
     return r;
   };
   const get = (url) => {
@@ -117,7 +123,8 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
 
   const finish = (problems) => {
     if (stats) stats.fetched = rawCount;
-    if (blocked) return [P('monitor_blocked', base, 'normal responses', 'requests were challenged or rate limited')];
+    // `actual` goes to the email only; publicLine() never prints it.
+    if (blocked) return [P('monitor_blocked', base, 'normal responses', blockedCount ? `${blockedCount} cereri blocate; prima: ${firstBlocked}` : 'requests were challenged or rate limited')];
     const seen = new Set();
     return problems.filter((p) => p && !seen.has(p.id) && seen.add(p.id));
   };

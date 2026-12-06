@@ -28,3 +28,10 @@ test('security checks collapse into one bucket', () => {
   assert.equal(line, 'tier1: 4 probleme (securitate x3, link x1); detalii trimise pe email');
   assert.ok(!/sensitive|header|tls/.test(line));
 });
+
+test('publicLine never prints actual or urls of a monitor_blocked problem', () => {
+  const line = publicLine('tier1', [{ check: 'monitor_blocked', url: 'https://elvo.io/x', actual: '3 cereri blocate; prima: 429 https://elvo.io/x' }]);
+  assert.ok(!line.includes('429'));
+  assert.ok(!line.includes('https'));
+  assert.ok(!line.includes('cereri'));
+});

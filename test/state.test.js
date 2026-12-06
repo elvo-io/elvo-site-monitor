@@ -124,3 +124,12 @@ test('save creates directory and round-trips', () => {
   assert.deepEqual(loadState(f), s);
   rmSync(d, { recursive: true });
 });
+
+test('real problems plus monitor_blocked: real ones alert, nothing is resolved', () => {
+  const st = diffState(empty(), 'tier1', [prob('old')], new Date('2026-12-04T10:00:00Z')).next;
+  const mb = prob('mb', 'tier1', { check: 'monitor_blocked', severity: 'check' });
+  const r = diffState(st, 'tier1', [prob('new'), mb], NOW);
+  assert.deepEqual(r.newProblems.map((x) => x.id).sort(), ['mb', 'new']);
+  assert.deepEqual(r.resolved, []);
+  assert.ok(r.next.open.old);
+});
