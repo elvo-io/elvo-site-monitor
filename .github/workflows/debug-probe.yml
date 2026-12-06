@@ -1,6 +1,6 @@
 name: debug-probe
-# Temporary: shows which checks a GitHub runner finds on the first pass and on the recheck
-# (check names only, no URLs). Removed right after.
+# Temporary: status distribution a GitHub runner gets from elvo.io at the monitor's request rate
+# (counts and status codes only, no URLs). Removed right after.
 on:
   push:
     branches: [main]
@@ -20,14 +20,22 @@ jobs:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       - run: |
           cat > probe.mjs <<'EOF'
-          const { runTier1 } = await import('./src/tier1.js');
-          const tag = (ps) => ps.map((p) => `${p.check}:${String(p.url).includes('nu-exista') ? 'TEST' : 'other'}:${String(p.actual).slice(0, 40)}`).join(' | ');
-          const s1 = {};
-          const a = await runTier1({ stats: s1 });
-          console.log('first', a.length, tag(a));
-          await new Promise((r) => setTimeout(r, 120000));
-          const s2 = {};
-          const b = await runTier1({ only: a, stats: s2 });
-          console.log('recheck', b.length, tag(b));
+          const { fetchUrl, mapLimit } = await import('./src/http.js');
+          const { getSitemapUrls } = await import('./src/sitemap.js');
+          const urls = await getSitemapUrls('https://elvo.io', { fetch: fetchUrl });
+          console.log('sitemap urls', urls.length);
+          const t0 = Date.now();
+          let i = 0;
+          const log = [];
+          await mapLimit(urls, 4, async (u) => {
+            const n = ++i;
+            const r = await fetchUrl(u);
+            log.push({ n, s: r.status, b: !!r.blocked, m: r.headers?.['cf-mitigated'] || '', ra: r.headers?.['retry-after'] || '', t: Date.now() - t0 });
+          });
+          const counts = {};
+          for (const x of log) counts[`${x.s}${x.b ? '-blocked' : ''}${x.m ? '-' + x.m : ''}`] = (counts[`${x.s}${x.b ? '-blocked' : ''}${x.m ? '-' + x.m : ''}`] || 0) + 1;
+          console.log('counts', JSON.stringify(counts), 'ms', Date.now() - t0);
+          const firstBlocked = log.filter((x) => x.b).sort((a, b) => a.n - b.n)[0];
+          console.log('first blocked', JSON.stringify(firstBlocked || null));
           EOF
           node probe.mjs
