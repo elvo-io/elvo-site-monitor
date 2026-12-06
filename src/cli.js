@@ -3,10 +3,11 @@ import { config } from './config.js';
 import { isDue } from './timeguard.js';
 import { runTier1 } from './tier1.js';
 import { runTier2 } from './tier2.js';
+import { runTier3 } from './tier3.js';
 import { checkChatbot } from './chatbot.js';
 import { confirm } from './confirm.js';
 import { loadState, saveState, diffState } from './state.js';
-import { renderAlert, renderMonitorFailure, sendMail as realSendMail } from './email.js';
+import { renderAlert, renderMonitorFailure, renderSummary, sendMail as realSendMail } from './email.js';
 import { publicLine } from './publiclog.js';
 
 function defaultRunUrl() {
@@ -25,10 +26,47 @@ export async function runTier2Job({ only } = {}, { runTier2: browserTier = runTi
   return blocked ? [blocked] : all;
 }
 
+// Tier 3 = dead external links on blog pages + one staging form submission. The staging
+// credentials come from the environment and are only ever passed to the staging requests.
+export function runTier3Job({ only } = {}, { runTier3: tier = runTier3, env = process.env } = {}) {
+  return tier({ only, stagingAuth: env.STAGING_BASIC_AUTH });
+}
+
+// Sunday summary: reads the saved state, sends it, changes nothing.
+async function runSummary({ force, dryRun, deps, now, log, send, runUrl }) {
+  try {
+    if (!force && !isDue('summary', now())) {
+      log('summary: nu e ora programata');
+      return 0;
+    }
+    const message = renderSummary(loadState(deps.statePath), now());
+    if (dryRun) {
+      log(message.subject);
+      return 0;
+    }
+    try {
+      await send(message);
+    } catch {
+      log('summary: emailul nu a putut fi trimis');
+      return 1;
+    }
+    log('summary: trimis');
+    return 0;
+  } catch (err) {
+    log('summary: monitorul a esuat; detalii trimise pe email');
+    try {
+      await send(renderMonitorFailure(err, 'summary', runUrl));
+    } catch {
+      // ignore: nothing more we can do
+    }
+    return 1;
+  }
+}
+
 // Public output rule: outside --dry-run, only publicLine() and fixed strings are logged.
 export async function main(argv, deps = {}) {
   const [job, ...flags] = argv;
-  const runners = deps.runners || { tier1: runTier1, tier2: runTier2Job };
+  const runners = deps.runners || { tier1: runTier1, tier2: runTier2Job, tier3: runTier3Job };
   const send = deps.sendMail || realSendMail;
   const now = deps.now || (() => new Date());
   const log = deps.log || console.log;
@@ -37,6 +75,8 @@ export async function main(argv, deps = {}) {
   const force = flags.includes('--force');
   const noState = flags.includes('--no-state');
   const dryRun = flags.includes('--dry-run');
+
+  if (job === 'summary') return runSummary({ force, dryRun, deps, now, log, send, runUrl });
 
   const runner = Object.hasOwn(runners, job) ? runners[job] : undefined;
   if (!runner) {
@@ -50,7 +90,13 @@ export async function main(argv, deps = {}) {
       return 0;
     }
 
-    const found = await runner({});
+    let found = await runner({});
+    // Links we could not verify (WAF, rate limit) are never alerted: they only go to the Sunday summary.
+    let unverified = null;
+    if (job === 'tier3' && !found.some((p) => p.check === 'monitor_blocked')) {
+      unverified = found.filter((p) => p.check === 'external_unverified');
+      found = found.filter((p) => p.check !== 'external_unverified');
+    }
     const confirmed = await confirm(found, (problems) => runner({ only: problems }), retryDelayMs);
 
     if (dryRun) {
@@ -67,6 +113,8 @@ export async function main(argv, deps = {}) {
       newProblems = d.newProblems;
       resolved = d.resolved;
       next = d.next;
+      // Replaced on every full tier 3 run, so a link that starts answering disappears from the summary.
+      if (unverified) next.unverified = unverified.map((p) => ({ url: p.url, actual: p.actual, date: now().toISOString() }));
     }
 
     const message = renderAlert({ newProblems, resolved, job, runUrl });
@@ -81,6 +129,7 @@ export async function main(argv, deps = {}) {
     }
     if (next) saveState(next, deps.statePath);
     log(publicLine(job, confirmed));
+    if (unverified) log(`${job}: ${unverified.length} linkuri externe neverificate`);
     return 0;
   } catch (err) {
     log(`${job}: monitorul a esuat; detalii trimise pe email`);

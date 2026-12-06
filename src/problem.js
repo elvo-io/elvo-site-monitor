@@ -26,6 +26,9 @@ export const CHECKS = {
   contact_form: { label: 'Formularul de contact nu se incarca', fixable: false, severity: 'broken' },
   chat_widget: { label: 'Chatul nu se deschide', fixable: false, severity: 'broken' },
   chatbot: { label: 'Chatbotul nu raspunde corect', fixable: false, severity: 'broken' },
+  external_link: { label: 'Link extern care pare mort', fixable: false, severity: 'check' },
+  external_unverified: { label: 'Link extern care nu a putut fi verificat', fixable: false, severity: 'check' },
+  staging_form: { label: 'Formularul de pe site-ul de test nu merge', fixable: false, severity: 'broken' },
   monitor_blocked: { label: 'Monitorul a fost blocat, rezultatele nu sunt de incredere', fixable: false, severity: 'check' },
 };
 

@@ -1,0 +1,59 @@
+name: summary
+
+on:
+  schedule:
+    - cron: '0 6,7 * * 0'
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - '.github/workflows/**'
+  workflow_dispatch:
+
+concurrency:
+  group: monitor-state
+  cancel-in-progress: false
+
+# actions: write is only for the keep-alive step below.
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  summary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      FORCE: ${{ github.event_name != 'schedule' && '--force' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      # The summary only reads the state: no cache save step on purpose.
+      - uses: actions/cache/restore@v4
+        with:
+          path: .state
+          key: state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: state-
+      - run: node src/cli.js summary $FORCE
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+      # GitHub switches off scheduled workflows after 60 days without repo activity.
+      # Enabling an already enabled workflow is harmless, so do it every week.
+      - name: Keep scheduled workflows alive
+        if: always()
+        run: |
+          for w in tier1.yml tier2.yml tier3.yml summary.yml; do
+            gh workflow enable "$w" -R ${{ github.repository }}
+          done
+        env:
+          GH_TOKEN: ${{ github.token }}

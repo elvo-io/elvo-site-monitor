@@ -200,7 +200,7 @@ test('makeProblem: id is stable, severity/fixable come from CHECKS, no dashes in
     assert.ok(v.label.length > 0, k);
     assert.ok(!/[\u2013\u2014]/.test(v.label), k);
   }
-  assert.equal(Object.keys(CHECKS).length, 26);
+  assert.equal(Object.keys(CHECKS).length, 29);
 });
 
 test('only the child sitemap challenged gives exactly one monitor_blocked; index fetched once', async () => {
