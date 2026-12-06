@@ -1,50 +1,65 @@
 import nodemailer from 'nodemailer';
+import { CHECKS, UNKNOWN_CHECK, GRAVITY_ORDER, checkDef, fill, pageOf, phrase } from './problem.js';
 
 const MAX_LISTED = 10;
-const OPENING = 'Am gasit pe elvo.io lucruri care nu merg pentru vizitatori.';
-const CLOSING = 'Te anunt din nou cand sunt rezolvate.';
-const BLOCKED_OPENING = 'Monitorul a fost blocat de protectia site-ului si nu a putut verifica elvo.io. Site-ul poate fi in regula.';
-const BLOCKED_CLOSING = 'Verific din nou la urmatoarea rulare.';
-const GENERIC_IMPACT = 'Vizitatorii pot intalni o problema pe site.';
-
-const IMPACT = {
-  page: 'Unele pagini nu se deschid deloc.',
-  link: 'Vizitatorii dau de o pagina de eroare cand apasa pe un link.',
-  asset: 'Unele pagini se pot afisa fara stil sau fara imagini.',
-  anchor: 'Unele linkuri duc la inceputul paginii in loc de sectiunea promisa.',
-  required_file: 'Un fisier public pe care il citesc motoarele de cautare sau asistentii AI lipseste.',
-  sensitive_path: 'Un fisier intern poate fi citit de oricine de pe internet.',
-  security_header: 'Site-ul trimite browserelor o setare de securitate gresita.',
-  tls: 'Daca certificatul de securitate expira, browserele afiseaza vizitatorilor un avertisment si nu mai deschid site-ul.',
-  contact_api: 'Formularul de contact poate sa nu trimita mesajele.',
-  subdomain: 'Un subdomeniu al Elvo nu raspunde.',
-  sitemap: 'Motoarele de cautare nu mai gasesc lista paginilor site-ului.',
-  monitor_blocked: 'Site-ul poate fi in regula, dar monitorul a fost blocat, deci rezultatele nu sunt de incredere.',
-  render_css: 'Unele pagini se afiseaza fara stil.',
-  render_font: 'Unele pagini se afiseaza cu un font gresit.',
-  overflow: 'Pe unele ecrane continutul iese din pagina si apare o bara de derulare pe orizontala.',
-  chrome: 'Antetul sau subsolul unor pagini lipseste sau este stricat.',
-  image: 'Unele imagini nu se afiseaza.',
-  console: 'Unele pagini au erori in browser, iar partea interactiva poate sa nu mearga.',
-  lang_switcher: 'Vizitatorii nu pot schimba limba site-ului.',
-  country_switcher: 'Vizitatorii nu pot schimba tara sau moneda.',
-  lang_redirect: 'Unii vizitatori ajung pe limba gresita a site-ului.',
-  faq: 'Intrebarile frecvente nu se deschid.',
-  cta: 'Un buton de actiune important nu duce unde trebuie.',
-  contact_form: 'Vizitatorii nu pot trimite formularul de contact.',
-  chat_widget: 'Fereastra de chat nu apare pentru vizitatori.',
-  chatbot: 'Asistentul din chat nu raspunde corect vizitatorilor.',
-  external_link: 'Un link catre alt site pare mort.',
-  staging_form: 'Formularul de pe site-ul de test nu mai functioneaza.',
-};
+const MARK = 'Detalii pentru Claude (nu trebuie să le citești):';
+const TZ = 'Europe/Bucharest';
+const MONTHS = ['ianuarie', 'februarie', 'martie', 'aprilie', 'mai', 'iunie', 'iulie', 'august', 'septembrie', 'octombrie', 'noiembrie', 'decembrie'];
+const CHECK_ORDER = Object.keys(CHECKS);
 
 // Strip en-dash and em-dash from anything interpolated.
 const s = (v) => String(v ?? '').replace(/[\u2013\u2014]/g, '-');
 const esc = (v) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const cap = (v) => v.charAt(0).toUpperCase() + v.slice(1);
 
+// The technical part is shown smaller and grey, so the eye stops at the plain-Romanian part.
 function toHtml(text) {
-  return `<!doctype html><html><body><pre style="font-family:Arial,sans-serif;font-size:14px;white-space:pre-wrap">${esc(text)}</pre></body></html>`;
+  const i = text.indexOf(MARK);
+  const main = i < 0 ? text : text.slice(0, i);
+  const tech = i < 0 ? '' : text.slice(i);
+  const pre = (t, style) => `<pre style="font-family:Arial,sans-serif;white-space:pre-wrap;${style}">${esc(t)}</pre>`;
+  return `<!doctype html><html><body>${pre(main, 'font-size:15px')}${tech ? pre(tech, 'font-size:12px;color:#777') : ''}</body></html>`;
 }
+
+function bucharest(date) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: TZ, year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date(date));
+  const get = (t) => parts.find((p) => p.type === t).value;
+  return { y: get('year'), m: Number(get('month')), d: Number(get('day')), time: `${get('hour')}:${get('minute')}` };
+}
+
+// "azi la 16:30" when `date` falls on the same Bucharest day as `ref`, else "pe 6 decembrie la 07:00".
+export function whenRo(date, ref = new Date()) {
+  const a = bucharest(date);
+  const b = bucharest(ref);
+  if (a.y === b.y && a.m === b.m && a.d === b.d) return `azi la ${a.time}`;
+  return `pe ${a.d} ${MONTHS[a.m - 1]} la ${a.time}`;
+}
+
+// Romanian numerals: "2 probleme", "20 de probleme", "101 probleme".
+function count(n, one, many) {
+  if (n === 1) return `1 ${one}`;
+  const r = n % 100;
+  return n !== 0 && (r === 0 || r >= 20) ? `${n} de ${many}` : `${n} ${many}`;
+}
+
+function defFor(p) {
+  const def = checkDef(p.check);
+  if (def) return def;
+  return p.label ? { ...UNKNOWN_CHECK, what: `${p.label}.` } : UNKNOWN_CHECK;
+}
+
+function rank(check) {
+  const g = GRAVITY_ORDER.indexOf(defFor({ check }).gravity);
+  const i = CHECK_ORDER.indexOf(check);
+  return [g, i < 0 ? CHECK_ORDER.length : i];
+}
+const byRank = (a, b) => {
+  const [ga, ia] = rank(a);
+  const [gb, ib] = rank(b);
+  return ga - gb || ia - ib;
+};
 
 function groupBy(items, keyFn) {
   const m = new Map();
@@ -56,81 +71,106 @@ function groupBy(items, keyFn) {
   return m;
 }
 
-function listUrls(items, withFoundOn = true) {
-  const lines = items.slice(0, MAX_LISTED).map((p) => {
-    const where = withFoundOn && p.foundOn && p.foundOn.length ? ` (gasit pe: ${s(p.foundOn[0])})` : '';
-    return `  - ${s(p.url)}${where}`;
-  });
-  if (items.length > MAX_LISTED) lines.push(`  ... si inca ${items.length - MAX_LISTED}`);
-  return lines;
+// Groups by check, worst first (mare, medie, mică), ties in CHECKS order.
+function sortedGroups(problems) {
+  return [...groupBy(problems, (p) => p.check)].sort((a, b) => byRank(a[0], b[0]));
 }
 
-export function renderAlert({ newProblems = [], resolved = [], job, runUrl }) {
+function capped(lines, indent = '  ') {
+  const out = lines.slice(0, MAX_LISTED).map((l) => `${indent}${l}`);
+  if (lines.length > MAX_LISTED) out.push(`${indent}și încă ${lines.length - MAX_LISTED}`);
+  return out;
+}
+
+function problemBlock(items) {
+  const p = items[0];
+  const d = defFor(p);
+  const L = [`Ce nu merge: ${s(fill(d.what, p.url))}`];
+  const pages = [...new Set(items.map((x) => s(pageOf(x.url).page)))];
+  if (pages.length > 1) {
+    L.push(`Apare în ${count(pages.length, 'loc', 'locuri')}:`);
+    L.push(...capped(pages));
+  }
+  L.push(`Cât de grav e: ${cap(d.gravity)}. ${d.why}`);
+  L.push(`Ce urmează: ${d.next}`);
+  return L;
+}
+
+function techProblems(groups) {
+  const L = [];
+  for (const [check, items] of groups) {
+    const big = items.length > MAX_LISTED;
+    L.push(`${s(check)} (${items.length})`);
+    const shown = big ? items.slice(0, MAX_LISTED) : items;
+    for (const p of shown) {
+      L.push(`  ${s(p.id)} ${s(p.url)}`);
+      if (big && p !== items[0]) continue;
+      if (p.viewport) L.push(`    viewport: ${s(p.viewport)}`);
+      L.push(`    expected: ${s(p.expected)}`);
+      L.push(`    actual: ${s(p.actual)}`);
+      if (p.foundOn && p.foundOn.length) L.push(`    found on: ${p.foundOn.map(s).join(', ')}`);
+    }
+    if (big) {
+      const tally = [...groupBy(items, (p) => s(p.actual))].map(([v, g]) => [v, g.length]).sort((a, b) => b[1] - a[1]);
+      L.push(`  ... and ${items.length - MAX_LISTED} more; details shown for the first only`);
+      L.push(`  actual across the group: ${tally.map(([v, c]) => `${v} (x${c})`).join(', ')}`);
+    }
+  }
+  return L;
+}
+
+function finish(L) {
+  const text = L.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
+  return { text, html: toHtml(text) };
+}
+
+export function renderAlert({ newProblems = [], resolved = [], job, runUrl, now = new Date() }) {
   const n = newProblems.length;
   if (n === 0 && resolved.length === 0) return null;
   const blockedOnly = n > 0 && newProblems.every((p) => p.check === 'monitor_blocked');
+  const groups = sortedGroups(newProblems);
+  const at = whenRo(now, now);
+
   let subject;
-  if (n === 1) subject = `[Monitor elvo.io] Problema: ${s(newProblems[0].label)}`;
-  else if (n > 1) subject = `[Monitor elvo.io] ${n} probleme noi pe site`;
-  else if (resolved.length === 1) subject = `[Monitor elvo.io] Rezolvat: ${s(resolved[0].label)}`;
-  else subject = `[Monitor elvo.io] Rezolvat: ${resolved.length} probleme`;
+  if (n === 1) subject = `elvo.io: ${s(phrase(newProblems[0]))}`;
+  else if (n > 1) subject = `elvo.io: ${count(n, 'problemă', 'probleme')}, cea mai gravă: ${s(phrase(groups[0][1][0]))}`;
+  else if (resolved.length === 1) subject = `elvo.io rezolvat: ${s(phrase(resolved[0]))}`;
+  else subject = `elvo.io rezolvat: ${count(resolved.length, 'problemă', 'probleme')}`;
 
-  const groups = groupBy(newProblems, (p) => p.check);
   const L = [];
-
+  const resolvedLines = capped(resolved.map((r) => `- ${s(phrase(r))}`));
   if (n > 0) {
-    L.push(blockedOnly ? BLOCKED_OPENING : OPENING);
-    const impacts = new Set();
-    for (const [check] of groups) impacts.add(Object.hasOwn(IMPACT, check) ? IMPACT[check] : GENERIC_IMPACT);
-    if (blockedOnly) impacts.delete(IMPACT.monitor_blocked);
-    L.push(...impacts);
+    if (blockedOnly) L.push(`Verificarea de ${at} nu s-a putut face până la capăt.`);
+    else L.push(`Verificarea de ${at} a găsit ${n === 1 ? 'o problemă' : count(n, 'problemă', 'probleme')} pe elvo.io.`);
     L.push('');
     for (const [, items] of groups) {
-      L.push(`${s(items[0].label)}: ${items.length}`);
-      L.push(...listUrls(items));
+      L.push(...problemBlock(items));
+      L.push('');
+    }
+    if (resolved.length) {
+      L.push('S-au rezolvat între timp:');
+      L.push(...resolvedLines);
       L.push('');
     }
   } else {
-    L.push('Problemele de mai jos nu mai apar la ultima verificare, au fost rezolvate.');
+    L.push(`Verificarea de ${at} arată că ${resolved.length === 1 ? 'problema de mai jos s-a rezolvat' : 'problemele de mai jos s-au rezolvat'}:`);
+    L.push(...resolvedLines);
+    L.push('');
+    L.push('Nu ai nimic de făcut.');
     L.push('');
   }
 
-  if (resolved.length) {
-    L.push(`Rezolvate (${resolved.length})`);
-    for (const r of resolved.slice(0, MAX_LISTED)) L.push(`  - ${s(r.label)}: ${s(r.url)}`);
-    if (resolved.length > MAX_LISTED) L.push(`  ... si inca ${resolved.length - MAX_LISTED}`);
-    L.push('');
-  }
+  L.push(MARK);
+  L.push(`job: ${s(job)}`);
+  L.push(...techProblems(groups));
+  for (const r of resolved) L.push(`resolved: ${s(r.check || r.label)} ${s(r.url)}`);
+  if (runUrl) L.push(`run: ${s(runUrl)}`);
 
-  if (n > 0) {
-    L.push(blockedOnly ? BLOCKED_CLOSING : CLOSING);
-    L.push('');
-  }
-
-  L.push('Detalii tehnice');
-  L.push(`Verificare: ${s(job)}`);
-  for (const [check, items] of groups) {
-    const sample = items.length > MAX_LISTED ? [items[0]] : items;
-    L.push(`${s(check)} (${items.length})`);
-    for (const p of sample) {
-      L.push(`  ${items.length > MAX_LISTED ? 'exemplu' : s(p.url)}`);
-      if (p.viewport) L.push(`    viewport: ${s(p.viewport)}`);
-      L.push(`    asteptat: ${s(p.expected)}`);
-      L.push(`    gasit: ${s(p.actual)}`);
-    }
-    if (items.length > MAX_LISTED) {
-      const tally = [...groupBy(items, (p) => s(p.actual))].map(([v, g]) => [v, g.length]).sort((a, b) => b[1] - a[1]);
-      L.push('  (exemplu pentru primul din lista; valorile pot diferi)');
-      L.push(`  gasit in grup: ${tally.map(([v, c]) => `${v} (x${c})`).join(', ')}`);
-    }
-  }
-  if (runUrl) L.push(`Rularea: ${s(runUrl)}`);
-
-  const text = L.join('\n').replace(/\n{3,}/g, '\n\n');
+  const { text, html } = finish(L);
   const attachments = newProblems
     .filter((p) => Buffer.isBuffer(p.screenshot))
     .map((p) => ({ filename: `${s(p.check)}-${s(p.viewport || 'page')}-${s(p.id)}.png`.replace(/[^\w.\-]/g, '_'), content: p.screenshot }));
-  return { subject, text, html: toHtml(text), attachments };
+  return { subject, text, html, attachments };
 }
 
 export function renderSummary(state, now) {
@@ -144,49 +184,71 @@ export function renderSummary(state, now) {
   const clean = runs.filter((h) => h.total === 0).length;
   const open = Object.values(state.open || {});
   const resolved = (state.resolved || []).filter((r) => inWeek(r.date));
-  const ext = open.filter((p) => p.check === 'external_link');
   const unverified = state.unverified || [];
-  const openMain = open.filter((p) => p.check !== 'external_link');
+  const allGood = runs.length > 0 && clean === runs.length && open.length === 0;
 
   const L = [];
   if (runs.length === 0) {
-    L.push('Atentie: in ultimele 7 zile nu a rulat nicio verificare. Monitorul s-ar putea sa fi ramas oprit.');
+    L.push('Atenție: în ultimele 7 zile nu a rulat nicio verificare. Monitorul s-ar putea să fi rămas oprit.');
+    L.push('Ce urmează: Mă uit eu la monitor în prima sesiune în care lucrăm pe site.');
     L.push('');
   }
-  L.push('Rezumatul ultimelor 7 zile pentru elvo.io.');
-  L.push(`Au rulat ${runs.length} verificari, ${clean} fara probleme.`);
+  L.push(`Rezumatul verificărilor pe elvo.io din ultimele 7 zile, până ${whenRo(now, now)}.`);
+  L.push(`Au rulat ${count(runs.length, 'verificare', 'verificări')}, ${clean} fără probleme.`);
   L.push('');
-  L.push(`Probleme deschise acum: ${openMain.length}`);
-  for (const [label, items] of groupBy(openMain, (p) => p.label)) L.push(`  - ${s(label)}: ${items.length}`);
-  L.push('');
-  L.push(`Rezolvate in aceasta saptamana: ${resolved.length}`);
-  for (const r of resolved.slice(0, MAX_LISTED)) L.push(`  - ${s(r.label)}: ${s(r.url)}`);
-  if (resolved.length > MAX_LISTED) L.push(`  ... si inca ${resolved.length - MAX_LISTED}`);
-  L.push('');
-  L.push(`Linkuri externe de verificat: ${ext.length + unverified.length}`);
-  for (const p of ext.slice(0, MAX_LISTED)) {
-    const where = p.foundOn && p.foundOn.length ? ` (gasit pe: ${s(p.foundOn[0])})` : '';
-    L.push(`  - ${s(p.url)}${where}`);
+
+  if (open.length) {
+    L.push(`Probleme încă deschise: ${open.length}`);
+    const openGroups = [...groupBy(open, (p) => s(phrase(p)))].sort((a, b) => byRank(a[1][0].check, b[1][0].check));
+    L.push(...capped(openGroups.map(([ph, items]) => {
+      const g = defFor(items[0]).gravity;
+      return `- ${ph} (${items.length > 1 ? `${count(items.length, 'loc', 'locuri')}, ` : ''}gravitate ${g})`;
+    })));
+  } else {
+    L.push('Nu e nicio problemă deschisă.');
   }
-  for (const u of unverified.slice(0, MAX_LISTED)) L.push(`  - ${s(u.url)} (nu am putut verifica: ${s(u.actual)})`);
-  const text = L.join('\n');
-  return { subject: '[Monitor elvo.io] Rezumatul saptamanii', text, html: toHtml(text) };
+  L.push('');
+  if (resolved.length) {
+    L.push(`Rezolvate săptămâna aceasta: ${resolved.length}`);
+    L.push(...capped(resolved.map((r) => `- ${s(phrase(r))}`)));
+    L.push('');
+  }
+  if (unverified.length) {
+    L.push(`Linkuri pe care nu le-am putut verifica: ${unverified.length}`);
+    L.push('  Sunt linkuri către alte site-uri, care au refuzat verificarea automată. Încerc din nou la următoarea verificare.');
+    L.push('');
+  }
+  L.push(open.length ? 'Pentru fiecare problemă încă deschisă ai primit deja un email cu ce urmează.' : 'Nu ai nimic de făcut.');
+  L.push('');
+
+  L.push(MARK);
+  L.push(`runs in window: ${runs.length}, clean: ${clean}`);
+  for (const p of open) L.push(`open: ${s(p.check)} ${s(p.url)} since ${s(p.since)} actual ${s(p.actual)}${p.foundOn && p.foundOn.length ? ` found on ${s(p.foundOn[0])}` : ''}`);
+  for (const r of resolved) L.push(`resolved: ${s(r.check || r.label)} ${s(r.url)} ${s(r.date)}`);
+  for (const u of unverified) L.push(`unverified: ${s(u.url)} (${s(u.actual)})`);
+
+  const { text, html } = finish(L);
+  const subject = allGood ? 'elvo.io: rezumatul săptămânii, totul a mers' : 'elvo.io: rezumatul săptămânii';
+  return { subject, text, html };
 }
 
-export function renderMonitorFailure(error, job, runUrl) {
+export function renderMonitorFailure(error, job, runUrl, now = new Date()) {
   const msg = s(error && error.message ? error.message : error);
   const L = [
-    'Monitorul insusi a avut o eroare si verificarea nu s-a terminat. Asta nu inseamna ca site-ul are probleme: site-ul poate fi in regula.',
-    'Rularea urmatoare porneste singura la ora programata.',
+    `Verificarea de ${whenRo(now, now)} nu s-a terminat.`,
     '',
-    'Detalii tehnice',
-    `Verificare: ${s(job)}`,
-    `Eroare: ${msg}`,
+    'Ce nu merge: Monitorul a avut o eroare și nu a putut termina verificarea. Eroarea e la monitor, nu la site.',
+    'Cât de grav e: Mică. Site-ul poate fi în regulă, doar că verificarea de acum lipsește.',
+    'Ce urmează: Verificarea pornește din nou singură la ora programată. Dacă primești acest email de mai multe ori la rând, mă uit eu la el.',
+    '',
+    MARK,
+    `job: ${s(job)}`,
+    `error: ${msg}`,
   ];
-  if (runUrl) L.push(`Rularea: ${s(runUrl)}`);
-  return { subject: '[Monitor elvo.io] Monitorul are o problema (site-ul poate fi in regula)', text: L.join('\n') };
+  if (runUrl) L.push(`run: ${s(runUrl)}`);
+  const { text, html } = finish(L);
+  return { subject: 'elvo.io: monitorul are o problemă (site-ul poate fi în regulă)', text, html };
 }
-
 export async function sendMail(message, transport) {
   let t = transport;
   const from = process.env.SMTP_USER;

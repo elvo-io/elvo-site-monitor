@@ -76,7 +76,7 @@ test('summary: sends renderSummary with state contents and runs no tier', async 
   const before = readFileSync(s.deps.statePath, 'utf8');
   assert.equal(await main(['summary'], s.deps), 0);
   assert.equal(s.mails.length, 1);
-  assert.match(s.mails[0].subject, /Rezumatul/);
+  assert.match(s.mails[0].subject, /rezumatul/);
   assert.match(s.mails[0].text, /waf\.example/);
   assert.equal(readFileSync(s.deps.statePath, 'utf8'), before); // state untouched
   assert.ok(!s.logs.join('').includes('waf.example'));
@@ -109,7 +109,7 @@ for (const job of ['tier3', 'tier1']) {
     };
     assert.equal(await main([job], deps), 0);
     assert.equal(mails.length, 1);
-    assert.ok(!/Rezolvat/.test(mails[0].subject));
+    assert.ok(!/rezolvat/i.test(mails[0].subject));
     const st = JSON.parse(readFileSync(statePath, 'utf8'));
     assert.ok(st.open[old.id], 'old problem still open');
     assert.equal(st.open[old.id].since, '2026-12-01T00:00:00Z');

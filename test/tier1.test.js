@@ -187,7 +187,7 @@ test('only: sitemap and monitor_blocked problems are re-evaluated', async () => 
   assert.deepEqual((await runTier1({ base: b.base, only: [mb2] })).map((p) => p.id), [mb2.id]);
 });
 
-test('makeProblem: id is stable, severity/fixable come from CHECKS, no dashes in labels', () => {
+test('makeProblem: id is stable, severity/fixable come from CHECKS, no dashes in email copy', () => {
   const a = makeProblem({ check: 'page', url: 'https://x/', expected: '200', actual: '500', job: 'tier1' });
   const b = makeProblem({ check: 'page', url: 'https://x/', expected: '200', actual: '404', job: 'tier1', foundOn: ['a', 'b', 'c', 'd'] });
   assert.equal(a.id, b.id);
@@ -197,8 +197,10 @@ test('makeProblem: id is stable, severity/fixable come from CHECKS, no dashes in
   assert.equal(a.fixable, true);
   assert.equal(makeProblem({ check: 'tls', url: 'u', expected: '', actual: '', job: 'tier1' }).fixable, false);
   for (const [k, v] of Object.entries(CHECKS)) {
-    assert.ok(v.label.length > 0, k);
-    assert.ok(!/[\u2013\u2014]/.test(v.label), k);
+    for (const f of ['subject', 'what', 'why', 'next']) {
+      assert.ok(v[f].length > 0, `${k}.${f}`);
+      assert.ok(!/[\u2013\u2014]/.test(v[f]), `${k}.${f}`);
+    }
   }
   assert.equal(Object.keys(CHECKS).length, 29);
 });

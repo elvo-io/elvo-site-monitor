@@ -1,142 +1,226 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderAlert, renderSummary, renderMonitorFailure, sendMail } from '../src/email.js';
+import { renderAlert, renderSummary, renderMonitorFailure, sendMail, whenRo } from '../src/email.js';
+import { makeProblem } from '../src/problem.js';
 
 const DASH = /[\u2013\u2014]/;
-const prob = (n, check = 'link', extra = {}) => ({
-  id: `id${n}`, check, label: 'Link intern mort', url: `https://example.com/p${n}`,
-  expected: 'status 200', actual: 'status 404', severity: 'broken', fixable: true, job: 'tier1', ...extra,
-});
-const OPEN = 'Am gasit pe elvo.io lucruri care nu merg pentru vizitatori.';
-const CLOSE = 'Te anunt din nou cand sunt rezolvate.';
+const CEDILLA = /[\u0163\u015f\u0162\u015e]/;
+const MARK = 'Detalii pentru Claude (nu trebuie să le citești):';
+const NOW = new Date('2026-12-06T09:00:00Z'); // 11:00 in Bucharest
+const RUN = 'https://github.com/x/y/actions/runs/1';
 
-test('alert with 2 groups and 1 resolved', () => {
-  const a = renderAlert({
-    newProblems: [prob(1), prob(2, 'link', { foundOn: ['https://example.com/home'] }), prob(3, 'asset', { label: 'Fisier de stil, script sau imagine lipsa', viewport: '390x844' })],
-    resolved: [{ id: 'z', label: 'Pagina nu se deschide', url: 'https://example.com/old' }],
-    job: 'tier1', runUrl: 'https://github.com/x/y/actions/runs/1',
-  });
-  assert.equal(a.subject, '[Monitor elvo.io] 3 probleme noi pe site');
-  assert.ok(a.text.startsWith(OPEN));
-  assert.ok(a.text.includes('Vizitatorii dau de o pagina de eroare cand apasa pe un link.'));
-  assert.ok(a.text.includes('Unele pagini se pot afisa fara stil sau fara imagini.'));
-  assert.ok(a.text.includes('gasit pe: https://example.com/home'));
-  assert.ok(a.text.includes('Rezolvate'));
-  assert.ok(a.text.includes('https://example.com/old'));
-  assert.ok(a.text.includes(CLOSE));
-  assert.ok(a.text.includes('Detalii tehnice'));
-  assert.ok(a.text.indexOf('Detalii tehnice') > a.text.indexOf(CLOSE));
-  assert.ok(a.text.includes('390x844'));
-  assert.ok(a.text.includes('status 404'));
-  assert.ok(a.text.includes('https://github.com/x/y/actions/runs/1'));
-  assert.ok(a.html.includes('<'));
-  assert.deepEqual(a.attachments, []);
-  assert.ok(!DASH.test(a.subject + a.text + a.html));
+const P = (check, path, extra = {}) => ({
+  ...makeProblem({ check, url: `https://elvo.io${path}`, expected: 'status 200', actual: 'status 404', job: 'tier1', ...extra }),
+  ...(extra.after || {}),
+});
+const top = (text) => text.slice(0, text.indexOf(MARK));
+const tail = (text) => text.slice(text.indexOf(MARK));
+
+test('alert one problem has specific subject', () => {
+  const a = renderAlert({ newProblems: [P('page', '/partners')], resolved: [], job: 'tier1', runUrl: RUN, now: NOW });
+  assert.equal(a.subject, 'elvo.io: pagina /partners nu se deschide');
 });
 
-test('single problem subject', () => {
-  const a = renderAlert({ newProblems: [prob(1)], resolved: [], job: 'tier1' });
-  assert.equal(a.subject, '[Monitor elvo.io] Problema: Link intern mort');
+test('alert several problems names the worst', () => {
+  const a = renderAlert({ newProblems: [P('image', '/blog'), P('chrome', '/ro/contact')], resolved: [], job: 'tier2', now: NOW });
+  assert.equal(a.subject, 'elvo.io: 2 probleme, cea mai gravă: meniul sau subsolul lipsește pe /ro/contact');
+  // The worst block also comes first in the body.
+  assert.ok(a.text.indexOf('Pe /ro/contact nu se văd') < a.text.indexOf('Pe /blog o imagine'));
 });
 
-test('150 page problems render one group with 150 and exactly 10 urls', () => {
-  const ps = Array.from({ length: 150 }, (_, i) => prob(i, 'page', { label: 'Pagina nu se deschide' }));
-  const a = renderAlert({ newProblems: ps, resolved: [], job: 'tier1' });
-  assert.ok(a.text.includes('150'));
-  assert.equal((a.text.match(/https:\/\/example\.com\/p\d+/g) || []).length, 10);
-  assert.ok(a.text.includes('si inca 140'));
-  assert.equal((a.text.match(/Pagina nu se deschide/g) || []).length >= 1, true);
-  assert.ok(a.text.includes('Unele pagini nu se deschid deloc.'));
+test('gravity ties keep CHECKS order, and 20 or more problems read "de probleme"', () => {
+  const ps = [P('lang_switcher', '/'), P('page', '/x'), ...Array.from({ length: 23 }, (_, i) => P('image', `/i${i}`))];
+  const a = renderAlert({ newProblems: ps, resolved: [], job: 'tier2', now: NOW });
+  assert.equal(a.subject, 'elvo.io: 25 de probleme, cea mai gravă: pagina /x nu se deschide');
 });
 
-test('resolved-only alert', () => {
-  const r = [{ id: 'a', label: 'Link intern mort', url: 'https://example.com/a' }, { id: 'b', label: 'Link intern mort', url: 'https://example.com/b' }];
-  const a = renderAlert({ newProblems: [], resolved: r, job: 'tier1', runUrl: 'https://github.com/x/y/actions/runs/2' });
-  assert.equal(a.subject, '[Monitor elvo.io] Rezolvat: 2 probleme');
-  assert.ok(!a.text.includes(OPEN));
-  assert.ok(!a.text.includes(CLOSE));
-  assert.ok(a.text.includes('https://example.com/a'));
-  const one = renderAlert({ newProblems: [], resolved: [r[0]], job: 'tier1' });
-  assert.equal(one.subject, '[Monitor elvo.io] Rezolvat: Link intern mort');
+test('resolved subject', () => {
+  const r = P('page', '/partners');
+  const one = renderAlert({ newProblems: [], resolved: [r], job: 'tier1', now: NOW });
+  assert.equal(one.subject, 'elvo.io rezolvat: pagina /partners nu se deschide');
+  assert.ok(top(one.text).includes('pagina /partners nu se deschide'));
+  const two = renderAlert({ newProblems: [], resolved: [r, P('link', '/gone')], job: 'tier1', now: NOW });
+  assert.equal(two.subject, 'elvo.io rezolvat: 2 probleme');
+  assert.ok(!top(two.text).includes('Ce nu merge'));
 });
 
-test('monitor_blocked says results are not trustworthy', () => {
-  const a = renderAlert({ newProblems: [prob(1, 'monitor_blocked', { label: 'Monitorul a fost blocat, rezultatele nu sunt de incredere' })], resolved: [], job: 'tier1' });
-  assert.ok(a.text.includes('rezultatele nu sunt de incredere'));
-  assert.ok(a.text.includes('Site-ul poate fi in regula'));
+test('body order: time line, then what, gravity, next per problem', () => {
+  const a = renderAlert({ newProblems: [P('page', '/partners')], resolved: [], job: 'tier1', runUrl: RUN, now: NOW });
+  const lines = a.text.split('\n');
+  assert.match(lines[0], /azi la 11:00/);
+  const i1 = a.text.indexOf('Ce nu merge: Pagina /partners nu se deschide pentru vizitatori.');
+  const i2 = a.text.indexOf('Cât de grav e: Mare. Vizitatorii și Google dau de o eroare.');
+  const i3 = a.text.indexOf('Ce urmează: Încerc să repar automat pe site-ul de test, apoi verific tot site-ul. Primești un email cu rezultatul.');
+  assert.ok(i1 > 0 && i2 > i1 && i3 > i2, `${i1} ${i2} ${i3}`);
+  assert.ok(i3 < a.text.indexOf(MARK));
 });
 
-test('unknown check falls back to label and generic impact', () => {
-  const a = renderAlert({ newProblems: [prob(1, 'whatever', { label: 'Ceva nou' })], resolved: [], job: 'tier2' });
-  assert.ok(a.text.includes('Ceva nou'));
-  assert.ok(a.text.includes('Vizitatorii pot intalni o problema pe site.'));
+test('non-fixable check gets its own next step', () => {
+  const a = renderAlert({ newProblems: [P('tls', '/')], resolved: [], job: 'tier1', now: NOW });
+  assert.ok(a.text.includes('Ce urmează: De obicei Hostinger îl reînnoiește singur.'));
+  assert.equal(a.subject, 'elvo.io: certificatul de securitate expiră în curând');
+});
+
+test('body tail: technical detail only after the Claude line', () => {
+  const p = P('overflow', '/partners', { viewport: '390x844', actual: 'scrollWidth 512', expected: 'scrollWidth 390' });
+  const a = renderAlert({ newProblems: [p], resolved: [], job: 'tier2', runUrl: RUN, now: NOW });
+  assert.ok(a.text.includes(MARK));
+  for (const tech of ['overflow', 'https://elvo.io/partners', 'scrollWidth 390', 'scrollWidth 512', '390x844', RUN, 'tier2', p.id]) {
+    assert.ok(!top(a.text).includes(tech), `"${tech}" leaked above the Claude line`);
+    assert.ok(tail(a.text).includes(tech), `"${tech}" missing below the Claude line`);
+  }
+});
+
+test('diacritics present and no dash', () => {
+  const a = renderAlert({ newProblems: [P('page', '/partners'), P('lang_switcher', '/')], resolved: [P('link', '/a')], job: 'tier1', runUrl: RUN, now: NOW });
+  const all = a.subject + a.text + a.html;
+  assert.ok(a.text.includes('ă'));
+  assert.ok(a.text.includes('\u021b'));
+  assert.ok(!DASH.test(all));
+  assert.ok(!CEDILLA.test(all));
+});
+
+test('same check on 40 pages is one block', () => {
+  const ps = Array.from({ length: 40 }, (_, i) => P('page', `/p${i}`));
+  const a = renderAlert({ newProblems: ps, resolved: [], job: 'tier1', now: NOW });
+  const t = top(a.text);
+  assert.equal(t.split('Ce nu merge:').length - 1, 1);
+  assert.equal((t.match(/^ {2}\/p\d+$/gm) || []).length, 10);
+  assert.ok(t.includes('și încă 30'));
+  assert.ok(t.includes('40 de locuri'));
+  assert.ok(a.text.includes('status 404 (x40)'));
+});
+
+test('blocked-only alert says the site is probably fine and needs nothing', () => {
+  const b = P('monitor_blocked', '/', { severity: 'check' });
+  const a = renderAlert({ newProblems: [b], resolved: [], job: 'tier1', now: NOW });
+  assert.equal(a.subject, 'elvo.io: monitorul nu a putut verifica site-ul');
+  assert.match(a.text.split('\n')[0], /azi la 11:00/);
+  assert.ok(a.text.includes('Ce nu merge: Protecția site-ului a blocat verificarea automată.'));
+  assert.ok(a.text.includes('Cât de grav e: Mică. Site-ul e probabil în regulă'));
+  assert.ok(!a.text.includes('a găsit'));
+});
+
+test('old state entries without gravity and with a label still render', () => {
+  const oldOpen = { id: 'o1', check: 'page', label: 'Pagina nu se deschide', url: 'https://elvo.io/vechi', expected: '200', actual: '500', severity: 'broken', fixable: true, job: 'tier1', since: '2026-12-01T00:00:00Z' };
+  const a = renderAlert({ newProblems: [], resolved: [oldOpen], job: 'tier1', now: NOW });
+  assert.equal(a.subject, 'elvo.io rezolvat: pagina /vechi nu se deschide');
+  const b = renderAlert({ newProblems: [{ ...oldOpen, id: 'o2' }, P('image', '/x')], resolved: [], job: 'tier1', now: NOW });
+  assert.equal(b.subject, 'elvo.io: 2 probleme, cea mai gravă: pagina /vechi nu se deschide');
+});
+
+test('unknown check falls back to its label and still renders', () => {
+  const a = renderAlert({ newProblems: [{ id: 'w', check: 'whatever', label: 'Ceva nou', url: 'https://elvo.io/w', expected: 'e', actual: 'a', job: 'tier2' }], resolved: [], job: 'tier2', now: NOW });
+  assert.equal(a.subject, 'elvo.io: Ceva nou');
+  assert.ok(a.text.includes('Ce nu merge:'));
+  assert.ok(a.text.includes('Cât de grav e:'));
+  const b = renderAlert({ newProblems: [P('link', '/a', { after: { check: 'constructor' } }), P('link', '/b', { after: { check: 'toString' } })], resolved: [], job: 'tier1', now: NOW });
+  assert.ok(b.subject.startsWith('elvo.io: 2 probleme'));
 });
 
 test('screenshots become attachments', () => {
   const buf = Buffer.from([1, 2, 3]);
-  const a = renderAlert({ newProblems: [prob(1, 'overflow', { viewport: '390', screenshot: buf }), prob(2, 'page', { screenshot: buf })], resolved: [], job: 'tier2' });
+  const a = renderAlert({ newProblems: [P('overflow', '/a', { viewport: '390', screenshot: buf }), P('page', '/b', { screenshot: buf })], resolved: [], job: 'tier2', now: NOW });
   assert.equal(a.attachments.length, 2);
-  assert.equal(a.attachments[0].filename, 'overflow-390-id1.png');
-  assert.equal(a.attachments[1].filename, 'page-page-id2.png');
+  const names = a.attachments.map((x) => x.filename);
+  assert.ok(names.some((n) => /^overflow-390-[0-9a-f]{12}\.png$/.test(n)), names.join());
+  assert.ok(names.some((n) => /^page-page-[0-9a-f]{12}\.png$/.test(n)), names.join());
   assert.equal(a.attachments[0].content, buf);
 });
 
+test('no new and no resolved returns null', () => {
+  assert.equal(renderAlert({ newProblems: [], resolved: [], job: 'tier1', now: NOW }), null);
+});
+
+test('big group tally of distinct actual values', () => {
+  const ps = Array.from({ length: 12 }, (_, i) => P('page', `/q${i}`, { actual: i < 10 ? 'status 404' : 'timeout' }));
+  const a = renderAlert({ newProblems: ps, resolved: [], job: 'tier1', now: NOW });
+  assert.ok(tail(a.text).includes('status 404 (x10), timeout (x2)'));
+});
+
 test('dashes in inputs are stripped in every renderer', () => {
-  const evil = prob(1, 'link', { label: 'a\u2014b', url: 'https://example.com/x\u2013y', actual: 'c\u2014d', expected: 'e\u2013f', viewport: 'v\u2014w' });
-  const a = renderAlert({ newProblems: [evil], resolved: [{ id: 'q', label: 'r\u2014s', url: 'https://example.com/t\u2013u' }], job: 'ti\u2014er', runUrl: 'https://x/\u2014' });
+  const evil = P('link', '/x\u2013y', { actual: 'c\u2014d', expected: 'e\u2013f', viewport: 'v\u2014w' });
+  const a = renderAlert({ newProblems: [evil], resolved: [{ id: 'q', label: 'r\u2014s', url: 'https://example.com/t\u2013u' }], job: 'ti\u2014er', runUrl: 'https://x/\u2014', now: NOW });
   assert.ok(!DASH.test(a.subject + a.text + a.html));
-  const f = renderMonitorFailure(new Error('boom \u2014 bad \u2013 worse'), 'ti\u2014er', 'https://x/\u2013');
-  assert.ok(!DASH.test(f.subject + f.text));
-  const s = renderSummary({ open: { q: { ...evil, since: 'x' } }, history: [], resolved: [{ id: 'q', label: 'r\u2014s', url: 'https://example.com/\u2013', date: '2026-12-04T00:00:00Z' }], unverified: [{ url: 'https://example.com/\u2014', actual: 'a\u2013b', date: '2026-12-04T00:00:00Z' }] }, new Date('2026-12-06T09:00:00Z'));
+  const f = renderMonitorFailure(new Error('boom \u2014 bad \u2013 worse'), 'ti\u2014er', 'https://x/\u2013', NOW);
+  assert.ok(!DASH.test(f.subject + f.text + f.html));
+  const s = renderSummary({ open: { q: { ...evil, since: 'x' } }, history: [], resolved: [{ id: 'q', label: 'r\u2014s', url: 'https://example.com/\u2013', date: '2026-12-04T00:00:00Z' }], unverified: [{ url: 'https://example.com/\u2014', actual: 'a\u2013b', date: '2026-12-04T00:00:00Z' }] }, NOW);
   assert.ok(!DASH.test(s.subject + s.text + s.html));
 });
 
-const NOW = new Date('2026-12-06T09:00:00Z');
-test('summary', () => {
-  const state = {
-    open: {
-      a: { ...prob(1), since: '2026-12-01T00:00:00Z' },
-      b: { ...prob(2), since: '2026-12-01T00:00:00Z' },
-      c: { ...prob(3, 'external_link', { label: 'Link extern de verificat', severity: 'check' }), since: '2026-12-02T00:00:00Z' },
-    },
-    history: [
-      { date: '2026-11-20T07:00:00Z', job: 'tier1', total: 0, broken: 0 },
-      { date: '2026-12-01T07:00:00Z', job: 'tier1', total: 0, broken: 0 },
-      { date: '2026-12-02T07:00:00Z', job: 'tier1', total: 2, broken: 2 },
-      { date: '2026-12-03T07:00:00Z', job: 'tier1', total: 0, broken: 0 },
-    ],
-    resolved: [
-      { id: 'r1', label: 'Pagina nu se deschide', url: 'https://example.com/r1', date: '2026-12-03T00:00:00Z' },
-      { id: 'r2', label: 'Vechi', url: 'https://example.com/r2', date: '2026-11-01T00:00:00Z' },
-    ],
-    unverified: [{ url: 'https://partner.example.com/', actual: '403', date: '2026-12-02T00:00:00Z' }],
-  };
-  const s = renderSummary(state, NOW);
-  assert.equal(s.subject, '[Monitor elvo.io] Rezumatul saptamanii');
-  assert.ok(s.text.includes('3 verificari'));
-  assert.ok(s.text.includes('2 fara probleme'));
-  assert.ok(s.text.includes('Link intern mort'));
-  assert.ok(s.text.includes('https://example.com/r1'));
-  assert.ok(!s.text.includes('https://example.com/r2'));
-  assert.ok(s.text.includes('Linkuri externe de verificat'));
-  assert.ok(s.text.includes('https://example.com/p3'));
-  assert.ok(s.text.includes('https://partner.example.com/'));
-  assert.ok(s.text.includes('nu am putut verifica'));
+test('whenRo names today or the date, in Bucharest time', () => {
+  assert.equal(whenRo(NOW, NOW), 'azi la 11:00');
+  assert.equal(whenRo(new Date('2026-12-06T05:00:00Z'), new Date('2026-12-07T09:00:00Z')), 'pe 6 decembrie la 07:00');
+  // 22:30 UTC on 5 December is already 6 December in Bucharest.
+  assert.equal(whenRo(new Date('2026-12-05T22:30:00Z'), NOW), 'azi la 00:30');
+  assert.equal(whenRo(new Date('2026-07-01T13:30:00Z'), NOW), 'pe 1 iulie la 16:30');
+});
+
+const weekState = () => ({
+  open: {
+    a: { ...P('link', '/p1'), since: '2026-12-01T00:00:00Z' },
+    b: { ...P('link', '/p2'), since: '2026-12-01T00:00:00Z' },
+    c: { ...P('external_link', '/p3', { severity: 'check', foundOn: ['https://elvo.io/blog/articol'] }), since: '2026-12-02T00:00:00Z' },
+  },
+  history: [
+    { date: '2026-11-20T07:00:00Z', job: 'tier1', total: 0, broken: 0 },
+    { date: '2026-12-01T07:00:00Z', job: 'tier1', total: 0, broken: 0 },
+    { date: '2026-12-02T07:00:00Z', job: 'tier1', total: 2, broken: 2 },
+    { date: '2026-12-03T07:00:00Z', job: 'tier1', total: 0, broken: 0 },
+  ],
+  resolved: [
+    { id: 'r1', check: 'page', url: 'https://elvo.io/r1', date: '2026-12-03T00:00:00Z' },
+    { id: 'r0', label: 'Pagina nu se deschide', url: 'https://elvo.io/r0', date: '2026-12-04T00:00:00Z' },
+    { id: 'r2', check: 'page', url: 'https://elvo.io/r2', date: '2026-11-01T00:00:00Z' },
+  ],
+  unverified: [{ url: 'https://partner.example.com/', actual: '403', date: '2026-12-02T00:00:00Z' }],
+});
+
+test('summary with problems', () => {
+  const s = renderSummary(weekState(), NOW);
+  assert.equal(s.subject, 'elvo.io: rezumatul săptămânii');
+  const t = top(s.text);
+  assert.ok(t.includes('3 verificări'), t);
+  assert.ok(t.includes('2 fără probleme'), t);
+  assert.ok(t.includes('un link de pe site duce la o pagină care nu există'));
+  assert.ok(t.includes('pagina /r1 nu se deschide'));
+  assert.ok(t.includes('Pagina nu se deschide'), 'old resolved entry with only a label still listed');
+  assert.ok(!s.text.includes('/r2'));
+  assert.ok(t.includes('Linkuri pe care nu le-am putut verifica'));
+  assert.ok(t.includes('un link către alt site e mort'));
+  assert.ok(tail(s.text).includes('https://elvo.io/p3'));
+  assert.ok(tail(s.text).includes('https://partner.example.com/'));
+  assert.ok(s.text.includes('ă') && s.text.includes('\u0219'));
+  assert.ok(!CEDILLA.test(s.text) && !DASH.test(s.text));
   assert.ok(s.html.includes('<'));
 });
 
-test('summary with zero runs says so at the top', () => {
+test('summary when nothing failed says so in the subject', () => {
+  const s = renderSummary({ open: {}, history: [{ date: '2026-12-05T07:00:00Z', job: 'tier1', total: 0, broken: 0 }], resolved: [], unverified: [] }, NOW);
+  assert.equal(s.subject, 'elvo.io: rezumatul săptămânii, totul a mers');
+  assert.ok(s.text.includes('1 verificare'));
+  assert.ok(s.text.includes('Nu e nicio problemă deschisă.'));
+  assert.ok(!s.text.includes('Rezolvate'));
+});
+
+test('summary with zero runs warns at the top and is not "totul a mers"', () => {
   const s = renderSummary({ open: {}, history: [{ date: '2026-11-01T07:00:00Z', job: 'tier1', total: 0, broken: 0 }], resolved: [], unverified: [] }, NOW);
+  assert.equal(s.subject, 'elvo.io: rezumatul săptămânii');
   assert.ok(/nicio verificare/.test(s.text.split('\n').slice(0, 3).join('\n')));
 });
 
 test('monitor failure', () => {
-  const f = renderMonitorFailure(new Error('boom'), 'tier2', 'https://github.com/x/y/actions/runs/3');
-  assert.equal(f.subject, '[Monitor elvo.io] Monitorul are o problema (site-ul poate fi in regula)');
-  assert.ok(f.text.includes('site-ul poate fi in regula'));
-  assert.ok(f.text.includes('tier2'));
-  assert.ok(f.text.includes('boom'));
-  assert.ok(f.text.includes('https://github.com/x/y/actions/runs/3'));
+  const f = renderMonitorFailure(new Error('boom'), 'tier2', 'https://github.com/x/y/actions/runs/3', NOW);
+  assert.equal(f.subject, 'elvo.io: monitorul are o problemă (site-ul poate fi în regulă)');
+  assert.match(f.text.split('\n')[0], /azi la 11:00/);
+  assert.ok(top(f.text).includes('Ce nu merge:'));
+  assert.ok(top(f.text).includes('Ce urmează:'));
+  for (const tech of ['tier2', 'boom', 'https://github.com/x/y/actions/runs/3']) {
+    assert.ok(!top(f.text).includes(tech), tech);
+    assert.ok(tail(f.text).includes(tech), tech);
+  }
+  assert.ok(f.html.includes('<'));
+  assert.ok(!CEDILLA.test(f.text) && f.text.includes('ă') && f.text.includes('\u0219'));
 });
 
 test('sendMail rejects when transport throws', async () => {
@@ -169,33 +253,4 @@ test('sendMail without transport names only missing variables', async () => {
   } finally {
     keys.forEach((k) => (saved[k] === undefined ? delete process.env[k] : (process.env[k] = saved[k])));
   }
-});
-
-test('blocked-only alert has its own opening and closing', () => {
-  const a = renderAlert({ newProblems: [prob(1, 'monitor_blocked', { severity: 'check', label: 'Monitorul a fost blocat, rezultatele nu sunt de incredere' })], resolved: [], job: 'tier1' });
-  assert.ok(a.text.startsWith('Monitorul a fost blocat de protectia site-ului si nu a putut verifica elvo.io. Site-ul poate fi in regula.'));
-  assert.ok(!a.text.includes('lucruri care nu merg'));
-  assert.ok(!a.text.includes('Te anunt din nou cand sunt rezolvate.'));
-  assert.ok(a.text.includes('Verific din nou la urmatoarea rulare.'));
-});
-
-test('no new and no resolved returns null', () => {
-  assert.equal(renderAlert({ newProblems: [], resolved: [], job: 'tier1' }), null);
-});
-
-test('inherited property names do not break impact lookup, impact sentences are deduped', () => {
-  const a = renderAlert({ newProblems: [prob(1, 'constructor'), prob(2, 'toString'), prob(3, 'zzz')], resolved: [], job: 'tier1' });
-  assert.equal(a.text.split('Vizitatorii pot intalni o problema pe site.').length - 1, 1);
-});
-
-test('big group tally of distinct actual values', () => {
-  const ps = Array.from({ length: 12 }, (_, i) => prob(i, 'page', { actual: i < 10 ? 'status 404' : 'timeout' }));
-  const a = renderAlert({ newProblems: ps, resolved: [], job: 'tier1' });
-  assert.ok(a.text.includes('status 404 (x10), timeout (x2)'));
-  assert.ok(a.text.includes('valorile pot diferi'));
-});
-
-test('summary wording', () => {
-  const s = renderSummary({ open: {}, history: [{ date: '2026-12-05T07:00:00Z', total: 0 }], resolved: [], unverified: [] }, NOW);
-  assert.ok(s.text.includes('Au rulat 1 verificari, 1 fara probleme.'));
 });

@@ -55,7 +55,7 @@ async function runSummary({ force, dryRun, deps, now, log, send, runUrl }) {
   } catch (err) {
     log('summary: monitorul a esuat; detalii trimise pe email');
     try {
-      await send(renderMonitorFailure(err, 'summary', runUrl));
+      await send(renderMonitorFailure(err, 'summary', runUrl, now()));
     } catch {
       // ignore: nothing more we can do
     }
@@ -129,7 +129,7 @@ export async function main(argv, deps = {}) {
       if (unverified) next.unverified = unverified.map((p) => ({ url: p.url, actual: p.actual, date: now().toISOString() }));
     }
 
-    const message = renderAlert({ newProblems, resolved, job, runUrl });
+    const message = renderAlert({ newProblems, resolved, job, runUrl, now: now() });
     if (message) {
       try {
         await send(message);
@@ -146,7 +146,7 @@ export async function main(argv, deps = {}) {
   } catch (err) {
     log(`${job}: monitorul a esuat; detalii trimise pe email`);
     try {
-      await send(renderMonitorFailure(err, job, runUrl));
+      await send(renderMonitorFailure(err, job, runUrl, now()));
     } catch {
       // ignore: nothing more we can do
     }

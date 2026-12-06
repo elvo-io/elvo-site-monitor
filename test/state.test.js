@@ -35,7 +35,7 @@ test('missing id from same job is resolved', () => {
   const r = diffState(first.next, 'tier1', [], NOW);
   assert.deepEqual(r.resolved.map((x) => x.id), ['a']);
   assert.equal(r.next.open.a, undefined);
-  assert.deepEqual(r.next.resolved[0], { id: 'a', label: 'L', url: 'https://elvo.io/a', date: NOW.toISOString() });
+  assert.deepEqual(r.next.resolved[0], { id: 'a', check: 'page', url: 'https://elvo.io/a', date: NOW.toISOString() });
 });
 
 test('missing id from another job stays open', () => {

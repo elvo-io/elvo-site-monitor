@@ -74,7 +74,7 @@ export function diffState(state, job, problems, now) {
     history: [...state.history, { date, job, total: problems.length, broken }].filter(fresh),
     resolved: [
       ...state.resolved,
-      ...resolved.map((e) => ({ id: e.id, label: e.label, url: e.url, date })),
+      ...resolved.map((e) => ({ id: e.id, check: e.check, url: e.url, date })),
     ].filter(fresh),
     unverified: (state.unverified || []).filter(fresh),
   };
