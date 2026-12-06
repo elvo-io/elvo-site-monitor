@@ -337,3 +337,45 @@ test('paths: a capped run is reported as blocked in the JSON, never as clean', a
   assert.equal(j.incomplete, true);
   assert.deepEqual(j.paths, ['/', '/about']);
 });
+
+// ---- round 3 ----
+test('base-url and staging targets require pages; auth only on the https staging origin', async () => {
+  const seen = [];
+  const s = setup({ runner: async (opts) => { seen.push(opts); return []; }, extra: { env: { STAGING_BASIC_AUTH: 'u:p' } } });
+  await main(['tier1', '--base-url', 'http://staging.elvo.io', '--force', '--dry-run'], s.deps);
+  assert.equal(seen[0].auth, undefined);
+  assert.equal(seen[0].requirePages, true);
+  await main(['tier1', '--base-url', 'https://staging.elvo.io:8443', '--force', '--dry-run'], s.deps);
+  assert.equal(seen[1].auth, undefined);
+  await main(['tier1', '--target', 'staging', '--force', '--dry-run'], s.deps);
+  assert.equal(seen[2].requirePages, true);
+  await main(['tier1', '--force', '--dry-run'], s.deps);
+  assert.equal(seen[3].requirePages, undefined);
+});
+
+test('json-out has pagesChecked; zero pages on a non-production target is incomplete', async () => {
+  const s = setup({ runner: async (opts) => { if (opts.stats) opts.stats.pages = 0; return []; } });
+  const out = join(s.dir, 'out.json');
+  await main(['tier1', '--base-url', 'http://localhost:8080', '--force', '--no-state', '--dry-run', '--json-out', out], s.deps);
+  const j = JSON.parse(readFileSync(out, 'utf8'));
+  assert.equal(j.pagesChecked, 0);
+  assert.equal(j.incomplete, true);
+  const p = setup({ runner: async (opts) => { if (opts.stats) opts.stats.pages = 120; return []; } });
+  const out2 = join(p.dir, 'out.json');
+  await main(['tier1', '--force', '--no-state', '--dry-run', '--json-out', out2], p.deps);
+  const j2 = JSON.parse(readFileSync(out2, 'utf8'));
+  assert.equal(j2.pagesChecked, 120);
+  assert.equal(j2.incomplete, false);
+});
+
+test('expect-marker: parsed for tier1 --paths only', async () => {
+  const seen = [];
+  const s = setup({ runner: async (opts) => { seen.push(opts); return []; }, extra: { env: { STAGING_BASIC_AUTH: 'u:p' } } });
+  assert.equal(await main(['tier1', '--target', 'staging', '--paths', '/about', '--expect-marker', '/monitor-build.txt=abc=123', '--force', '--dry-run'], s.deps), 0);
+  assert.deepEqual(seen[0].marker, { path: '/monitor-build.txt', text: 'abc=123' });
+  for (const bad of ['monitor-build.txt=abc', '/x=', '/x']) {
+    assert.equal(await main(['tier1', '--target', 'staging', '--paths', '/about', '--expect-marker', bad, '--force'], s.deps), 2, bad);
+  }
+  assert.equal(await main(['tier1', '--target', 'staging', '--expect-marker', '/x=y', '--force'], s.deps), 2);
+  assert.equal(seen.length, 1);
+});

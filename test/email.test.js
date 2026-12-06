@@ -376,9 +376,26 @@ test('report-fix failed because staging blocked the final check reads sensibly',
     recheck: { newProblems: [], stillThere: [], blocked: true },
   });
   const t = top(r.text);
-  assert.ok(t.includes('Ce s-a întâmplat: Reparația a trecut verificarea completă, dar site-ul de test a blocat verificarea de după publicare, așa că nu pot confirma că a ajuns acolo.'), t);
+  assert.ok(t.includes('Ce s-a întâmplat: Reparația a trecut verificarea completă. După ce am pus-o pe site-ul de test, acesta a blocat verificarea automată, așa că nu pot confirma că a ajuns acolo.'), t);
+  assert.ok(!t.includes('publicare'));
   assert.ok(t.includes('Site-ul de test a revenit la versiunea de dinainte. Site-ul live nu a fost atins.'));
   assert.ok(!t.includes('staging'));
   assert.ok(tail(r.text).includes('cause: staging blocked'));
   assert.ok(!DASH.test(r.text) && !CEDILLA.test(r.text));
+});
+
+test('failed email wording: neutral opening, one extra problem reads "și încă o problemă"', () => {
+  const extra = [P('overflow', '/partners', { viewport: 'mobile' }), P('image', '/blog')];
+  const r = renderFixReport({ outcome: 'failed', problems: [linkProblem()], runUrl: FIXRUN, recheck: { newProblems: extra, stillThere: [] } });
+  const t = top(r.text);
+  assert.ok(t.startsWith('Am încercat să repar automat o problemă, dar nu a mers.'), t);
+  assert.ok(t.includes('pagina /partners iese din ecran pe telefon și încă o problemă.'), t);
+  assert.ok(!t.includes('1 problemă'));
+  // A build that never reached staging: the opening must not claim it was on the test site.
+  const build = top(renderFixReport({ outcome: 'failed', problems: [linkProblem()], runUrl: FIXRUN, cause: 'build failed' }).text);
+  assert.ok(build.startsWith('Am încercat să repar automat o problemă, dar nu a mers.'));
+  assert.ok(build.includes('Nu am pus nimic pe site-ul de test'));
+  // Two extra places read "și în încă un loc" for one, not "1 loc".
+  const two = renderFixReport({ outcome: 'fixed', problems: [P('overflow', '/a', { viewport: 'mobile' }), P('overflow', '/b', { viewport: 'mobile' })], runUrl: FIXRUN, summary: 'x' });
+  assert.ok(two.subject.endsWith('(și în încă un loc)'), two.subject);
 });

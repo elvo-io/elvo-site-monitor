@@ -291,7 +291,8 @@ export function renderFixReport(result) {
   const groups = sortedGroups(r.problems);
   const first = groups[0][1][0];
   const places = placesOf(r.problems).length;
-  const name = s(phrase(first)) + (places > 1 ? ` (și în încă ${count(places - 1, 'loc', 'locuri')})` : '');
+  const morePlaces = places === 2 ? 'un loc' : count(places - 1, 'loc', 'locuri');
+  const name = s(phrase(first)) + (places > 1 ? ` (și în încă ${morePlaces})` : '');
   const recheck = r.recheck || null;
   const newProblems = (recheck && recheck.newProblems) || [];
   const stillThere = (recheck && recheck.stillThere) || [];
@@ -319,16 +320,17 @@ export function renderFixReport(result) {
     L.push('Pe site-ul live nu se schimbă nimic fără acordul tău. Scrie-mi „da” și o pun pe live, sau „nu” și o șterg.');
   } else if (r.outcome === 'failed') {
     subject = `elvo.io: nu am reușit să repar automat: ${name}`;
-    L.push('Am încercat să repar o problemă pe site-ul de test, dar nu a mers.', '');
+    L.push('Am încercat să repar automat o problemă, dar nu a mers.', '');
     L.push(...whatBroke('Ce nu merge', true));
     const stagingBlocked = /staging blocked/i.test(String(r.cause || '')) || !!(recheck && recheck.stagingBlocked);
     const why = [];
     if (stillThere.length) why.push('După reparație, problema era tot acolo.');
     if (newProblems.length) {
-      const more = newProblems.length > 1 ? ` și încă ${count(newProblems.length - 1, 'problemă', 'probleme')}` : '';
+      const extra = newProblems.length - 1;
+      const more = extra === 1 ? ' și încă o problemă' : extra > 1 ? ` și încă ${count(extra, 'problemă', 'probleme')}` : '';
       why.push(`Reparația ar fi stricat altceva pe site: ${s(phrase(newProblems[0]))}${more}.`);
     }
-    if (!why.length && stagingBlocked) why.push('Reparația a trecut verificarea completă, dar site-ul de test a blocat verificarea de după publicare, așa că nu pot confirma că a ajuns acolo.');
+    if (!why.length && stagingBlocked) why.push('Reparația a trecut verificarea completă. După ce am pus-o pe site-ul de test, acesta a blocat verificarea automată, așa că nu pot confirma că a ajuns acolo.');
     if (!why.length && recheck) why.push('Verificarea de după reparație nu s-a putut face până la capăt, așa că nu pot spune că e reparată.');
     if (!why.length) why.push('Reparația nu a trecut de verificările automate.');
     L.push(`Ce s-a întâmplat: ${why.join(' ')}`);

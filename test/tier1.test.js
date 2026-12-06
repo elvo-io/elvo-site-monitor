@@ -302,3 +302,46 @@ test('paths mode: redirects count against the cap', async () => {
   assert.ok([...s.hits.values()].reduce((a, b) => a + b, 0) <= 4);
   assert.deepEqual(out.map((p) => p.check), ['monitor_blocked']);
 });
+
+test('non-production run: an unreadable child sitemap is incomplete, never clean', async () => {
+  const s = await startSite({ routes: { '/sitemap-0.xml': { status: 404, body: 'nf' } } });
+  const stats = {};
+  const out = await runTier1({ base: s.base, skip: config.STAGING_SKIP, requirePages: true, stats });
+  assert.deepEqual(out.map((p) => p.check), ['monitor_blocked']);
+  assert.match(out[0].actual, /^incomplete: sitemap unreadable/);
+  assert.equal(out[0].fixable, false);
+  assert.equal(stats.pages, 0);
+  // Production keeps reporting it as a sitemap problem (the other checks still run).
+  assert.deepEqual(checks(await runTier1({ base: s.base })), ['sitemap']);
+});
+
+test('non-production run: an empty sitemap is incomplete, never clean', async () => {
+  const s = await startSite({ routes: { '/sitemap-0.xml': { type: 'application/xml', body: '<urlset></urlset>' } } });
+  const out = await runTier1({ base: s.base, skip: config.STAGING_SKIP, requirePages: true });
+  assert.deepEqual(out.map((p) => p.check), ['monitor_blocked']);
+  assert.match(out[0].actual, /^incomplete: sitemap unreadable/);
+});
+
+test('stats.pages counts the pages that were checked', async () => {
+  const s = await startSite();
+  const stats = {};
+  assert.deepEqual(await runTier1({ base: s.base, requirePages: true, skip: config.STAGING_SKIP, stats }), []);
+  assert.equal(stats.pages, 3);
+  const smoke = {};
+  await runTier1({ base: s.base, paths: ['/about'], stats: smoke });
+  assert.equal(smoke.pages, 2);
+});
+
+test('paths mode: the deploy marker is fetched within the cap; missing text is incomplete', async () => {
+  const s = await startSite({ routes: { '/monitor-build.txt': { type: 'text/plain', body: 'build abc123' } } });
+  const budget = { left: 25, cap: 25 };
+  assert.deepEqual(await runTier1({ base: s.base, paths: ['/about'], budget, marker: { path: '/monitor-build.txt', text: 'abc123' } }), []);
+  assert.equal(s.hits.get('/monitor-build.txt'), 1);
+  assert.equal(budget.left, 22); // marker + '/' + '/about'
+  const wrong = await runTier1({ base: s.base, paths: ['/about'], marker: { path: '/monitor-build.txt', text: 'def456' } });
+  assert.deepEqual(wrong.map((p) => p.check), ['monitor_blocked']);
+  assert.equal(wrong[0].actual, 'incomplete: deploy marker missing');
+  assert.equal(wrong[0].fixable, false);
+  const gone = await runTier1({ base: s.base, paths: ['/about'], marker: { path: '/nope.txt', text: 'x' } });
+  assert.equal(gone[0].actual, 'incomplete: deploy marker missing');
+});

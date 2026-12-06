@@ -10,6 +10,7 @@ import { confirm } from './confirm.js';
 import { loadState, saveState, diffState } from './state.js';
 import { renderAlert, renderFixReport, renderMonitorFailure, renderSummary, sendMail as realSendMail } from './email.js';
 import { publicLine } from './publiclog.js';
+import { makeProblem } from './problem.js';
 
 function defaultRunUrl() {
   const { GITHUB_SERVER_URL: s, GITHUB_REPOSITORY: r, GITHUB_RUN_ID: id } = process.env;
@@ -127,17 +128,21 @@ function flagValue(flags, name) {
 
 // --json-out writes the CONFIRMED problems with full detail for the private repair workflow. Screenshot bytes
 // are left out (they are on disk in .shots/<id>.png). `blocked` says the run could not check the site.
-// `incomplete` says a --paths smoke run hit its request cap (it is also blocked, so it never reads as clean).
-function writeJson(file, { job, target, base, checkedAt, paths, problems }) {
+// `incomplete` says the run did not check what it should have: a smoke run that hit its request cap or found
+// no deploy marker, an unreadable sitemap, or zero pages on a target other than production. Such a run is
+// also blocked, so it never reads as clean. `pagesChecked` is the number of pages the first full pass checked.
+function writeJson(file, { job, target, base, checkedAt, paths, pagesChecked, problems }) {
   const blocked = problems.filter((p) => p.check === 'monitor_blocked');
+  const noPages = target !== 'production' && pagesChecked === 0;
   const payload = {
     job,
     target,
     base,
     checkedAt,
     ...(paths ? { paths } : {}),
-    blocked: blocked.length > 0,
-    incomplete: blocked.some((p) => String(p.actual || '').startsWith('incomplete:')),
+    pagesChecked,
+    blocked: blocked.length > 0 || noPages,
+    incomplete: noPages || blocked.some((p) => String(p.actual || '').startsWith('incomplete:')),
     problems: problems.map(({ screenshot, ...rest }) => rest),
   };
   writeFileSync(file, `${JSON.stringify(payload, null, 2)}\n`);
@@ -172,7 +177,8 @@ export async function main(argv, deps = {}) {
   const targetName = flagValue(flags, '--target');
   const baseUrl = flagValue(flags, '--base-url');
   const pathsArg = flagValue(flags, '--paths');
-  if (jsonOut === null || targetName === null || baseUrl === null || pathsArg === null) {
+  const markerArg = flagValue(flags, '--expect-marker');
+  if (jsonOut === null || targetName === null || baseUrl === null || pathsArg === null || markerArg === null) {
     log(`${job}: lipseste valoarea unui parametru`);
     return 2;
   }
@@ -194,6 +200,18 @@ export async function main(argv, deps = {}) {
       return 2;
     }
   }
+  // --expect-marker <path>=<text>: in a smoke run, proves the expected build is the one being served.
+  let marker;
+  if (markerArg !== undefined) {
+    const i = markerArg.indexOf('=');
+    const path = i < 0 ? '' : markerArg.slice(0, i);
+    const text = i < 0 ? '' : markerArg.slice(i + 1);
+    if (!paths || !path.startsWith('/') || path.startsWith('//') || !text) {
+      log(`${job}: --expect-marker merge doar cu --paths, ca /fisier=text`);
+      return 2;
+    }
+    marker = { path, text };
+  }
   // --target staging: the same checks against staging.elvo.io behind Basic Auth, without the prod-only ones.
   // --base-url: the same, against any http(s) base (the local copy of a fixed build); Basic Auth only when the
   // host is staging and STAGING_BASIC_AUTH is set. Links and sitemap entries on elvo.io or staging are rehosted.
@@ -208,8 +226,9 @@ export async function main(argv, deps = {}) {
       return 2;
     }
     const base = (u.origin + u.pathname).replace(/\/+$/, '');
-    const auth = u.host === new URL(config.STAGING).host && env.STAGING_BASIC_AUTH ? env.STAGING_BASIC_AUTH : undefined;
-    target = { base, ...(auth ? { auth } : {}), skip: config.STAGING_SKIP, rehostFrom: [config.PROD, config.STAGING] };
+    // Credentials only for the exact staging origin (https, default port): never over plain http.
+    const auth = u.origin === new URL(config.STAGING).origin && env.STAGING_BASIC_AUTH ? env.STAGING_BASIC_AUTH : undefined;
+    target = { base, ...(auth ? { auth } : {}), skip: config.STAGING_SKIP, rehostFrom: [config.PROD, config.STAGING], requirePages: true };
     targetLabel = 'base-url';
   } else if (targetName !== undefined && targetName !== 'production') {
     if (targetName !== 'staging') {
@@ -224,10 +243,12 @@ export async function main(argv, deps = {}) {
       log(`${job}: lipseste STAGING_BASIC_AUTH`);
       return 2;
     }
-    target = { base: config.STAGING, auth: env.STAGING_BASIC_AUTH, skip: config.STAGING_SKIP, rehostFrom: config.PROD };
+    target = { base: config.STAGING, auth: env.STAGING_BASIC_AUTH, skip: config.STAGING_SKIP, rehostFrom: config.PROD, requirePages: true };
     targetLabel = 'staging';
   }
-  if (paths) target = { ...target, paths, budget: { left: config.SMOKE_MAX_REQUESTS, cap: config.SMOKE_MAX_REQUESTS } };
+  if (paths) target = { ...target, paths, budget: { left: config.SMOKE_MAX_REQUESTS, cap: config.SMOKE_MAX_REQUESTS }, ...(marker ? { marker } : {}) };
+  // Filled by the runner on full passes (first pass, and the full re-run after a block); not on targeted rechecks.
+  const stats = {};
   const skipped = new Set(target.skip || []);
   const keep = (ps) => ps.filter((p) => !skipped.has(p.check));
   // A stale file from an earlier run must never pass for this run's result.
@@ -240,7 +261,7 @@ export async function main(argv, deps = {}) {
     }
 
     const checkedAt = now().toISOString();
-    let found = keep(await runner({ ...target }));
+    let found = keep(await runner({ ...target, stats }));
     // Links we could not verify (WAF, rate limit) are never alerted: they only go to the Sunday summary.
     let unverified = null;
     if (job === 'tier3' && !found.some((p) => p.check === 'monitor_blocked')) {
@@ -250,7 +271,7 @@ export async function main(argv, deps = {}) {
     // confirm() may ask for a full re-run (problems === null) after a blocked first pass; apply the same
     // external_unverified rule to it so unverifiable links still never alert.
     const recheck = async (problems) => {
-      const out = keep(await runner({ ...target, only: problems }));
+      const out = keep(await runner(problems ? { ...target, only: problems } : { ...target, only: problems, stats }));
       if (job === 'tier3' && !problems && !out.some((p) => p.check === 'monitor_blocked')) {
         unverified = out.filter((p) => p.check === 'external_unverified');
         return out.filter((p) => p.check !== 'external_unverified');
@@ -258,7 +279,11 @@ export async function main(argv, deps = {}) {
       return out;
     };
     const confirmed = await confirm(found, recheck, retryDelayMs);
-    if (jsonOut) writeJson(jsonOut, { job, target: targetLabel, base: target.base || config.PROD, checkedAt, paths, problems: confirmed });
+    // Zero pages checked on staging or a local copy is never a pass, whatever the runner returned.
+    if (targetLabel !== 'production' && stats.pages === 0 && !confirmed.some((p) => p.check === 'monitor_blocked')) {
+      confirmed.push(makeProblem({ check: 'monitor_blocked', url: target.base, expected: 'at least one page checked', actual: 'incomplete: no pages checked', job }));
+    }
+    if (jsonOut) writeJson(jsonOut, { job, target: targetLabel, base: target.base || config.PROD, checkedAt, paths, pagesChecked: stats.pages ?? null, problems: confirmed });
 
     if (dryRun) {
       // With --json-out the detail is in the file only; stdout keeps the public line.

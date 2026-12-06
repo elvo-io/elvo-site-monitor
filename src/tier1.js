@@ -17,7 +17,12 @@ const is2xx = (r) => r.status >= 200 && r.status < 300;
 // paths: smoke mode. Only '/' plus these page paths are fetched (one by one), nothing site-wide, within a hard
 // request cap. budget ({ left, cap }) may be shared across calls (first pass and confirmation). A run that hits
 // the cap returns one monitor_blocked problem whose actual starts with "incomplete:", never a clean result.
-export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, tlsFn = tlsDaysLeft, stats, auth, skip, rehostFrom, paths, budget } = {}) {
+// marker ({ path, text }, smoke mode only): fetched first, within the cap; a body without `text` means the
+// expected build is not there, which is incomplete too.
+// requirePages (every target except production): a sitemap that cannot be read or is empty means nothing
+// was checked, so the run is incomplete instead of a pass with only a sitemap problem.
+// stats.pages is set to the number of pages checked.
+export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, tlsFn = tlsDaysLeft, stats, auth, skip, rehostFrom, paths, budget, marker, requirePages } = {}) {
   base = base.replace(/\/+$/, '');
   const origin = new URL(base).origin;
   const skipped = new Set(skip || []);
@@ -33,6 +38,7 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
   let firstBlocked = null;
   let rawCount = 0;
   let incomplete = 0; // requests not made because the cap was reached
+  let unfinished = null; // why the run could not check what it should have ("incomplete: ...")
   const cache = new Map();
   const raw = async (url, opts = {}) => {
     let own = false;
@@ -155,6 +161,7 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
     if (stats) stats.fetched = rawCount;
     // `actual` goes to the email only; publicLine() never prints it.
     if (blocked) return [P('monitor_blocked', base, 'normal responses', blockedCount ? `${blockedCount} cereri blocate; prima: ${firstBlocked}` : 'requests were challenged or rate limited')];
+    if (unfinished) return [P('monitor_blocked', base, 'a complete check of the expected build', unfinished)];
     // A capped smoke run checked only part of what it was asked to: never report it as clean.
     if (incomplete) return [P('monitor_blocked', base, `all pages checked within ${budget.cap || config.SMOKE_MAX_REQUESTS} requests`, `incomplete: request cap of ${budget.cap || config.SMOKE_MAX_REQUESTS} reached; ${incomplete} requests not made`)];
     const seen = new Set();
@@ -190,18 +197,29 @@ export async function runTier1({ base = config.PROD, only, tlsHost, subdomains, 
 
   // ---- smoke run: '/' plus the given pages, nothing else ----
   if (paths) {
+    if (marker) {
+      const r = await get(base + marker.path);
+      if (!r.blocked && !incomplete && !(r.status === 200 && r.body.includes(marker.text))) unfinished = 'incomplete: deploy marker missing';
+    }
     const pages = [...new Set(['/', ...paths].map((p) => base + p))];
+    if (stats) stats.pages = pages.length;
     return finish(await mapLimit(pages, concurrency, checkPage));
   }
 
   // ---- full run ----
   const problems = [];
+  if (stats) stats.pages = 0;
   const sm = await checkSitemap();
   if (blocked) return finish([]);
+  if (sm.problem && requirePages) {
+    unfinished = `incomplete: sitemap unreadable (${sm.problem.actual})`;
+    return finish([]);
+  }
   if (sm.problem) problems.push(sm.problem);
 
   if (sm.urls) {
     const pages = sm.urls;
+    if (stats) stats.pages = pages.length;
     const pageSet = new Set(pages);
     problems.push(...(await mapLimit(pages, config.CONCURRENCY, checkPage)));
     if (blocked) return finish([]);

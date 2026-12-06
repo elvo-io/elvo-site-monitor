@@ -29,7 +29,9 @@ const short = (s, n = 300) => (s.length > n ? `${s.slice(0, n)}...` : s);
 
 // auth ('user:pass') reaches the base origin only: the sitemap fetch and the browser (httpCredentials scoped
 // to the origin). skip lists checks that are never run or reported (prod-only checks on staging).
-export async function runTier2({ base = config.PROD, pages, expect404, shotDir = '.shots', viewports = config.VIEWPORTS, concurrency = config.CONCURRENCY, stats, auth, skip, rehostFrom } = {}) {
+// requirePages (every target except production): an unreadable sitemap makes the run incomplete, because
+// the copy under test is then not what it should be. stats.pages is set to the number of pages browsed.
+export async function runTier2({ base = config.PROD, pages, expect404, shotDir = '.shots', viewports = config.VIEWPORTS, concurrency = config.CONCURRENCY, stats, auth, skip, rehostFrom, requirePages } = {}) {
   base = base.replace(/\/+$/, '');
   const skipped = new Set(skip || []);
   const on = (check) => !skipped.has(check);
@@ -50,9 +52,14 @@ export async function runTier2({ base = config.PROD, pages, expect404, shotDir =
     } catch (e) {
       // An unreachable sitemap is reported by tier 1; here we only browse the fixed pages.
       if (e.blocked) return [makeProblem({ check: 'monitor_blocked', url: base, expected: 'normal responses', actual: 'requests were challenged or rate limited', job: 'tier2' })];
+      if (requirePages) {
+        if (stats) stats.pages = 0;
+        return [makeProblem({ check: 'monitor_blocked', url: base, expected: 'a complete check of the expected build', actual: `incomplete: sitemap unreadable (${e.message})`, job: 'tier2' })];
+      }
     }
     pages = samplePages(urls, base);
   }
+  if (stats) stats.pages = pages.length;
   const probes = new Set(expect404 || pages.filter((u) => new URL(u).pathname === PROBE_PATH));
   if (stats) stats.loads = 0;
 

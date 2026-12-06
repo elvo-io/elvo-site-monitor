@@ -192,3 +192,20 @@ test('target staging skips the language redirect (prod-only) but still checks th
   assert.deepEqual(checks(out), ['contact_form']);
   assert.ok(config.STAGING_SKIP.includes('lang_redirect'));
 });
+
+test('non-production run: an unreadable sitemap is incomplete and nothing is browsed', async () => {
+  const s = await startSite({ '/sitemap-index.xml': { status: 404, body: 'nf' } });
+  const stats = {};
+  const out = await runTier2({ base: s.base, shotDir: shotDir(), requirePages: true, stats });
+  assert.deepEqual(out.map((p) => p.check), ['monitor_blocked']);
+  assert.match(out[0].actual, /^incomplete: sitemap unreadable/);
+  assert.equal(s.hits.get('/') || 0, 0);
+  assert.equal(stats.pages, 0);
+});
+
+test('stats.pages counts the pages browsed', async () => {
+  const s = await startSite();
+  const stats = {};
+  await runTier2({ base: s.base, pages: [`${s.base}/ok.html`], shotDir: shotDir(), stats });
+  assert.equal(stats.pages, 1);
+});
