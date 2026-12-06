@@ -7,6 +7,7 @@ export const config = {
   SENSITIVE_PATHS: [
     '/.env',
     '/staging/.env',
+    '/private/',
     '/private/contact/bootstrap.php',
     '/vendor/autoload.php',
     '/.git/HEAD',
