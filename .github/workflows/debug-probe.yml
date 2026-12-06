@@ -1,0 +1,16 @@
+name: debug-probe
+# Temporary: shows the HTTP status a GitHub runner gets for the test path. Removed right after.
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/debug-probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          for p in /nu-exista-monitor-test /llms.txt; do
+            curl -s -o /dev/null -A 'ElvoSiteMonitor/1.0 (+https://elvo.io)' -w "$p %{http_code} %{size_download} cf-mitigated=%header{cf-mitigated}\n" "https://elvo.io$p"
+          done
