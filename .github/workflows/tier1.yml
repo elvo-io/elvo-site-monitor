@@ -6,8 +6,10 @@ on:
   push:
     branches: [main]
     paths:
+      # Shared code runs only tier 1 on push: all tiers share the concurrency
+      # group, and GitHub cancels a pending run when a newer one queues.
       - 'src/**'
-      - '.github/workflows/**'
+      - '.github/workflows/tier1.yml'
   workflow_dispatch:
 
 concurrency:
